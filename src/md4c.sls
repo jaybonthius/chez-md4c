@@ -68,9 +68,10 @@
   (define soft-break (make-markdown-line-break #f #f #f))
   (define hard-break (make-markdown-line-break #f #f #t))
 
-  ;; The shared object is built beside this library's compiled object, so it
-  ;; is found the way the library was. A program linked with it already has
-  ;; its entries.
+  ;; The shared object is built beside this library's compiled object, or,
+  ;; for a program that keeps compiled code out of the library's folder,
+  ;; beside its source (make OBJ=. src/md4c/libchez-md4c.so).
+  ;; A program linked with it already has its entries.
   (define md4c-library
     (unless (foreign-entry? "chez_md4c_parse")
       (let ([name "md4c/libchez-md4c.so"])
@@ -78,8 +79,8 @@
           (cond
             [(null? directories)
              (errorf 'md4c "~a is in none of the library directories ~s" name (library-directories))]
-            [(file-exists? (path-build (cdar directories) name))
-             (load-shared-object (path-build (cdar directories) name))]
+            [(find file-exists? (list (path-build (cdar directories) name) (path-build (caar directories) name)))
+             => load-shared-object]
             [else (loop (cdr directories))])))))
 
   ;; Collect-safe, so that other threads can collect during a long parse;
