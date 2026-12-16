@@ -3,10 +3,13 @@
     spec-example-markdown spec-example-html spec-example-options spec-example-line)
   (import (chezscheme) (md4c))
 
+  ;; md4c-html drops a NUL, which its table of characters to escape holds
+  ;; only because strchr finds a string's terminator.
   (define (put-escaped port s)
     (string-for-each
       (lambda (c)
         (case c
+          [(#\nul) (void)]
           [(#\&) (put-string port "&amp;")]
           [(#\<) (put-string port "&lt;")]
           [(#\>) (put-string port "&gt;")]
