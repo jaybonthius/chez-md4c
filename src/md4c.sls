@@ -164,11 +164,9 @@
                (md4c-take-events! parsed events)
                events)))))
 
-  ;; OPENING counts the list items that open on the line of CONTENT-START,
-  ;; each with its marker there. QUOTE is #f, quote, or tagged for a quote
-  ;; whose first line holds its tag and none of its children. A node takes
-  ;; ten words; one field more makes it twelve, since Chez allocates pairs
-  ;; of words, and slows parsing a document of many lists by a tenth.
+  ;; A node takes ten words; one field more makes it twelve, since Chez
+  ;; allocates pairs of words, and slows parsing a document of many lists by
+  ;; a tenth.
   (define-record-type node (nongenerative) (sealed #t)
     (fields children first last content-start opening tail-lines fence quote build))
 
@@ -205,8 +203,6 @@
         (set! position (fx+ position size))
         (utf8->string bytes)))
 
-    ;; A break that the inline before it did not place ends the line before
-    ;; the next inline that has a start.
     (define (push items item start end)
       (if (and start (pair? items) (unplaced-break? (car items)))
           (let ([hard? (markdown-line-break-hard? (car items))])
@@ -248,10 +244,11 @@
                                          (break-after document previous-end hard?)
                                          (values #f #f))])
              (values (cons (make-markdown-line-break start end hard?) items) start end)))]
-        [(#\e #\s #\~ #\` #\u #\$ #\2 #\| #\^ #\, #\= #\+)
-         (let-values ([(inlines first last) (read-inlines!)])
-           (let-values ([(start end) (span-range document code first last previous-end)])
-             (push items (make-markdown-span start end (span-kind code) inlines) start end)))]
+        [(#\S)
+         (let ([kind (vector-ref span-kinds (next-u8!))])
+           (let-values ([(inlines first last) (read-inlines!)])
+             (let-values ([(start end) (span-range document kind first last previous-end)])
+               (push items (make-markdown-span start end kind inlines) start end))))]
         [(#\a)
          (let* ([href (next-string!)] [title (next-string!)] [autolink? (fx= (next-u8!) 1)])
            (let-values ([(inlines first last) (read-inlines!)])
@@ -287,7 +284,10 @@
 
     (define (peek-code) (integer->char (bytevector-u8-ref events position)))
 
-    (define (block-code? code) (memv code '(#\P #\H #\C #\Q #\U #\O #\L #\T #\- #\M #\A)))
+    (define (block-code? code)
+      (case code
+        [(#\P #\H #\C #\Q #\U #\O #\L #\T #\- #\M #\A) #t]
+        [else #f]))
 
     ;; A tight list item holds its text directly; each run of inlines becomes
     ;; a paragraph, so that items always hold blocks.
@@ -509,31 +509,21 @@
 
     (values next-node! next-definition!))
 
-  (define (span-kind code)
-    (case code
-      [(#\e) 'emphasis]
-      [(#\s) 'strong]
-      [(#\~) 'strikethrough]
-      [(#\`) 'code]
-      [(#\u) 'underline]
-      [(#\$) 'math]
-      [(#\2) 'display-math]
-      [(#\|) 'spoiler]
-      [(#\^) 'superscript]
-      [(#\,) 'subscript]
-      [(#\=) 'highlight]
-      [(#\+) 'insert]))
+  ;; In the order of the span codes in events.c.
+  (define span-kinds
+    '#(emphasis strong strikethrough code underline math display-math spoiler superscript subscript
+       highlight insert))
 
-  (define (span-delimiter code)
-    (case code
-      [(#\u) (values #\_ 1)]
-      [(#\$) (values #\$ 1)]
-      [(#\2) (values #\$ 2)]
-      [(#\|) (values #\| 2)]
-      [(#\^) (values #\^ 1)]
-      [(#\,) (values #\~ 1)]
-      [(#\=) (values #\= 2)]
-      [(#\+) (values #\+ 2)]))
+  (define (span-delimiter kind)
+    (case kind
+      [(underline) (values #\_ 1)]
+      [(math) (values #\$ 1)]
+      [(display-math) (values #\$ 2)]
+      [(spoiler) (values #\| 2)]
+      [(superscript) (values #\^ 1)]
+      [(subscript) (values #\~ 1)]
+      [(highlight) (values #\= 2)]
+      [(insert) (values #\+ 2)]))
 
   (define (unplaced-break? inline)
     (and (markdown-line-break? inline) (not (markdown-inline-start inline))))
@@ -717,30 +707,30 @@
   ;; from the source of its contents, FIRST to LAST, and the delimiters
   ;; around them. A delimiter character before FIRST can be text before the
   ;; span, such as an escaped one, which ends at PREVIOUS-END.
-  (define (span-range document code first last previous-end)
+  (define (span-range document kind first last previous-end)
     (define room (and first (fx- first (or previous-end 0))))
     (cond
       [(not (and first last)) (values #f #f)]
-      [(memv code '(#\e #\s))
-       (let ([width (fxmin room (if (char=? code #\e) 1 2))]
+      [(memq kind '(emphasis strong))
+       (let ([width (fxmin room (if (eq? kind 'emphasis) 1 2))]
              [c (and (fx> first 0) (string-ref document (fx- first 1)))])
          (if (memv c '(#\* #\_))
              (values (fx- first (run-length document first c width #f))
                      (fx+ last (run-length document last c width #t)))
              (values first last)))]
-      [(char=? code #\~)
+      [(eq? kind 'strikethrough)
        (let ([before (run-length document first #\~ (fxmin room 2) #f)])
          (values (fx- first before) (fx+ last (run-length document last #\~ before #t))))]
       ;; A code span drops one space at each end when both have one, and
       ;; md4c turns a line ending inside a code span or an equation into a
       ;; space of its own, so their contents can start a line after the
       ;; opener and end a line before the closer.
-      [(char=? code #\`)
+      [(eq? kind 'code)
        (let ([start (delimiter-start document first (fx- first room) #\` room #t)])
          (values start
                  (delimiter-end document last #\` (run-length document start #\` room #t) #t)))]
       [else
-       (let-values ([(c width) (span-delimiter code)])
+       (let-values ([(c width) (span-delimiter kind)])
          (let ([math? (char=? c #\$)])
            (values (delimiter-start document first (fx- first room) c width math?)
                    (delimiter-end document last c width math?))))]))
@@ -962,6 +952,8 @@
                             [(to line markers) (trim-quoted document lowest to line markers quotes)])
                 (loop following next
                       (cons ((node-build node) from to
+                             ;; An admonition's first line holds its tag, not its
+                             ;; first block.
                              (convert-blocks document line-markers (list-reader (node-children node))
                                (if (eq? (node-quote node) 'tagged) (fxmin to (next-line-start document from)) from)
                                to line markers (if (node-quote node) (fx+ quotes 1) quotes)))

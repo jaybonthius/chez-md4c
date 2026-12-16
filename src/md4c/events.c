@@ -360,18 +360,20 @@ static int on_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
   events *out = userdata;
   close_html(out);
   switch (type) {
-  case MD_SPAN_EM: put_u8(out, 'e'); break;
-  case MD_SPAN_STRONG: put_u8(out, 's'); break;
-  case MD_SPAN_DEL: put_u8(out, '~'); break;
-  case MD_SPAN_CODE: put_u8(out, '`'); break;
-  case MD_SPAN_U: put_u8(out, 'u'); break;
-  case MD_SPAN_LATEXMATH: put_u8(out, '$'); break;
-  case MD_SPAN_LATEXMATH_DISPLAY: put_u8(out, '2'); break;
-  case MD_SPAN_SPOILER: put_u8(out, '|'); break;
-  case MD_SPAN_SUPERSCRIPT: put_u8(out, '^'); break;
-  case MD_SPAN_SUBSCRIPT: put_u8(out, ','); break;
-  case MD_SPAN_MARK: put_u8(out, '='); break;
-  case MD_SPAN_INS: put_u8(out, '+'); break;
+  /* In the order of span-kinds in md4c.sls. One code for every kind keeps
+     the reader's dispatch on each inline as short as it was. */
+  case MD_SPAN_EM: put_u8(out, 'S'); put_u8(out, 0); break;
+  case MD_SPAN_STRONG: put_u8(out, 'S'); put_u8(out, 1); break;
+  case MD_SPAN_DEL: put_u8(out, 'S'); put_u8(out, 2); break;
+  case MD_SPAN_CODE: put_u8(out, 'S'); put_u8(out, 3); break;
+  case MD_SPAN_U: put_u8(out, 'S'); put_u8(out, 4); break;
+  case MD_SPAN_LATEXMATH: put_u8(out, 'S'); put_u8(out, 5); break;
+  case MD_SPAN_LATEXMATH_DISPLAY: put_u8(out, 'S'); put_u8(out, 6); break;
+  case MD_SPAN_SPOILER: put_u8(out, 'S'); put_u8(out, 7); break;
+  case MD_SPAN_SUPERSCRIPT: put_u8(out, 'S'); put_u8(out, 8); break;
+  case MD_SPAN_SUBSCRIPT: put_u8(out, 'S'); put_u8(out, 9); break;
+  case MD_SPAN_MARK: put_u8(out, 'S'); put_u8(out, 10); break;
+  case MD_SPAN_INS: put_u8(out, 'S'); put_u8(out, 11); break;
   case MD_SPAN_WIKILINK:
     put_u8(out, 'w');
     put_attribute(out, &((MD_SPAN_WIKILINK_DETAIL *)detail)->target);
