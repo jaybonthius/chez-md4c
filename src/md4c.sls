@@ -722,42 +722,45 @@
       [(char=? code #\~)
        (let ([before (run-length document first #\~ (fxmin room 2) #f)])
          (values (fx- first before) (fx+ last (run-length document last #\~ before #t))))]
+      ;; A code span drops one space at each end when both have one, and
+      ;; md4c turns a line ending inside a code span or an equation into a
+      ;; space of its own, so their contents can start a line after the
+      ;; opener and end a line before the closer.
       [(char=? code #\`)
-       (let* ([space-before (if (and (fx> room 0) (char-at? document (fx- first 1) #\space)) 1 0)]
-              [ticks (run-length document (fx- first space-before) #\` (fx- room space-before) #f)]
-              [space-after (if (and (fx= space-before 1) (char-at? document last #\space)) 1 0)])
-         (values (fx- first (fx+ space-before ticks))
-                 (fx+ last space-after (run-length document (fx+ last space-after) #\` ticks #t))))]
+       (let ([start (delimiter-start document first (fx- first room) #\` room #t)])
+         (values start
+                 (delimiter-end document last #\` (run-length document start #\` room #t) #t)))]
       [else
        (let-values ([(c width) (span-delimiter code)])
-         ;; md4c turns a line ending inside an equation into a space of its
-         ;; own, so an equation's contents can start a line after its opener
-         ;; and end a line before its closer.
-         (let ([lines? (char=? c #\$)])
-           (values (delimiter-start document first (fx- first room) c width lines?)
-                   (delimiter-end document last c width lines?))))]))
+         (let ([math? (char=? c #\$)])
+           (values (delimiter-start document first (fx- first room) c width math?)
+                   (delimiter-end document last c width math?))))]))
 
-  (define (delimiter-start document first lowest c width lines?)
-    (let ([n (run-length document first c (fxmin width (fx- first lowest)) #f)])
-      (cond
-        [(fx> n 0) (fx- first n)]
-        [lines?
-         (let-values ([(start end) (break-before document first #f)])
-           (if (and start (fx>= start lowest))
-               (fx- start (run-length document start c (fxmin width (fx- start lowest)) #f))
-               first))]
-        [else first])))
+  (define (delimiter-start document first lowest c width gaps?)
+    (define (run-before at)
+      (and at (fx>= at lowest)
+           (let ([n (run-length document at c (fxmin width (fx- at lowest)) #f)])
+             (and (fx> n 0) (fx- at n)))))
+    (or (run-before first)
+        (and gaps? (char-at? document (fx- first 1) #\space) (run-before (fx- first 1)))
+        (and gaps? (let-values ([(start end) (break-before document first #f)]) (run-before start)))
+        first))
 
-  (define (delimiter-end document last c width lines?)
-    (let ([n (run-length document last c width #t)])
-      (cond
-        [(fx> n 0) (fx+ last n)]
-        [lines?
-         (let-values ([(start end) (break-after document last #f)])
-           (let* ([at (and end (skip-line-prefix document end))]
-                  [n (if at (run-length document at c width #t) 0)])
-             (if (fx> n 0) (fx+ at n) last)))]
-        [else last])))
+  ;; Contents that end with a line break leave the next line's indentation
+  ;; or quote markers before the closer.
+  (define (delimiter-end document last c width gaps?)
+    (define (run-after at)
+      (and at
+           (let ([n (run-length document at c width #t)])
+             (and (fx> n 0) (fx+ at n)))))
+    (or (run-after (if (and (fx> last 0) (line-end? (string-ref document (fx- last 1))))
+                       (skip-line-prefix document last)
+                       last))
+        (and gaps? (char-at? document last #\space) (run-after (fx+ last 1)))
+        (and gaps?
+             (let-values ([(start end) (break-after document last #f)])
+               (run-after (and end (skip-line-prefix document end)))))
+        last))
 
   (define (blank? c) (or (char=? c #\space) (char=? c #\tab)))
 

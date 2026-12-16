@@ -209,6 +209,17 @@
     '("x [https://x.org" "\\``a`" "\\````a```" "\\~~a~" "[[a|b\n  ]]")
     '(("https://x.org") ("`a`") ("```a```") ("~a~") ("[[a|b\n  ]]" "\n"))))
 
+(test "a code span, equation or spoiler covers delimiters on the lines around its contents"
+  (for-each
+    (lambda (document expected)
+      (check-equal? (list document expected)
+        (list document
+              (map (lambda (i) (source document i))
+                   (filter (lambda (i) (not (markdown-text? i)))
+                           (all-inlines (markdown-parse document (with 'spoilers 'latex-math))))))))
+    '("`\nfoo`" "`foo\n`" "``\nfoo\n``" "> `\n> foo`" "`` `a` ``" "` a `" "$\nx$" "||a\n ||")
+    '(("`\nfoo`") ("`foo\n`") ("``\nfoo\n``") ("`\n> foo`") ("`` `a` ``") ("` a `") ("$\nx$") ("||a\n ||" "\n"))))
+
 (test "a block ends after white space md4c keeps as text"
   (for-each
     (lambda (document)
