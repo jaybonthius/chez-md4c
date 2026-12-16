@@ -25,8 +25,8 @@ typedef struct {
   size_t char_cursor;
   /* Footnote definitions arrive after the document in the order of their
      first references, so their offsets can jump from one end of it to the
-     other each time; the cursor then starts from the character count kept
-     for every CHAR_STRIDE bytes. */
+     other each time, and walking the cursor that far for each would take
+     time quadratic in the document. */
   size_t *char_counts;
   size_t *pending;
   size_t pending_count;
@@ -360,8 +360,8 @@ static int on_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
   events *out = userdata;
   close_html(out);
   switch (type) {
-  /* In the order of span-kinds in md4c.sls. One code for every kind keeps
-     the reader's dispatch on each inline as short as it was. */
+  /* In the order of span-kinds in md4c.sls. One code for every kind, so
+     that the reader dispatches on one code for every span. */
   case MD_SPAN_EM: put_u8(out, 'S'); put_u8(out, 0); break;
   case MD_SPAN_STRONG: put_u8(out, 'S'); put_u8(out, 1); break;
   case MD_SPAN_DEL: put_u8(out, 'S'); put_u8(out, 2); break;

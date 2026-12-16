@@ -771,9 +771,7 @@
             i))))
 
   ;; md4c reports a line break without its place, so it is found in the
-  ;; source beside its neighbours. It covers the spaces and tabs md4c dropped
-  ;; before the line ending, the backslash of a hard break, and the line
-  ;; ending, but not the next line's indentation or quote markers.
+  ;; source beside its neighbours.
   (define (break-after document i hard?)
     (let* ([size (string-length document)]
            [at (let loop ([j i])
@@ -995,7 +993,7 @@
     (case-lambda
       [(document) (parse document default-bits)]
       [(document flags)
-       (unless (and (enum-set? flags) (enum-set-subset? flags every-flag))
+       (unless (and (enum-set? flags) (enum-set=? (enum-set-universe flags) every-flag))
          (assertion-violationf 'markdown-parse "~s is not a set of markdown-flags" flags))
        (parse document (if (eq? flags markdown-default-flags) default-bits (flags->bits flags)))]))
 

@@ -127,7 +127,10 @@
           (markdown-flags tables strikethrough tasklists permissive-url-autolinks
             permissive-email-autolinks permissive-www-autolinks no-html-blocks no-html-spans))))))
 
+(define-enumeration fewer-flag (tables footnotes) fewer-flags)
+
 (test "flags are checked"
+  (check-raises assertion-violation? (markdown-parse "| a |\n|---|\n" (fewer-flags tables)))
   (check-raises assertion-violation? (markdown-parse "x" '(tables)))
   (check-raises assertion-violation? (markdown-parse "x" 'tables))
   (check-raises assertion-violation? (markdown-parse "x" (file-options no-fail)))
