@@ -1,6 +1,6 @@
 # chez-md4c
 
-Markdown for threaded Chez Scheme 10.4.1: md4c parses CommonMark with GitHub's tables, task lists, strikethrough and autolinks into records with source offsets, safely for untrusted input.
+Markdown for threaded Chez Scheme 10.4.1: md4c parses CommonMark, with the extensions the caller chooses, into records with source offsets.
 
 ```sh
 git submodule update --init vendor/md4c

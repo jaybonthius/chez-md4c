@@ -22,6 +22,7 @@
       (check-equal? 1 (markdown-list-first-number tasks))
       (check-equal? '(#t #t #f) (map markdown-item-task? (markdown-list-items tasks)))
       (check-equal? '(#t #f #f) (map markdown-item-checked? (markdown-list-items tasks)))
+      (check-equal? '(61 72 #f) (map markdown-item-task-start (markdown-list-items tasks)))
       (check-equal? '(center right) (markdown-table-alignments table))
       (check-equal? '("a" "b") (map markdown-inlines-text (markdown-table-header table)))
       (check-equal? '(("1" "2"))
@@ -71,6 +72,48 @@
     (check-equal? '(#f #t) (map markdown-line-break-hard? (filter markdown-line-break? inlines)))
     (check (for-all markdown-inline? inlines))
     (check-equal? "b e s c l https://y.org i soft\nhard" (markdown-inlines-text inlines))))
+
+(define every-flag (enum-set-universe markdown-default-flags))
+
+(test "the records of the extensions"
+  (let* ([document "> [!Warning]\n> w\n\n<div>\nx\n</div>\n\na <b>c</b> [[t|*l*]] [[u]] $m$ $$d$$ _n_ ||s|| ^p^ ~b~ ==h== ++i++ x[^b] [^a] y[^b]\n\n[^a]: A\n[^b]: *B*\n"]
+         [blocks (markdown-parse document
+                   ((enum-set-constructor every-flag)
+                    '(admonitions footnotes wiki-links latex-math underline spoilers superscripts
+                      subscripts highlight insert)))])
+    (check-equal? 5 (length blocks))
+    (let ([admonition (list-ref blocks 0)] [html (list-ref blocks 1)] [p (list-ref blocks 2)]
+          [definitions (list-tail blocks 3)])
+      (check-equal? 'warning (markdown-admonition-kind admonition))
+      (check-equal? '("w") (map (lambda (b) (markdown-inlines-text (markdown-paragraph-inlines b)))
+                                (markdown-admonition-blocks admonition)))
+      (check-equal? "<div>\nx\n</div>\n" (markdown-html-block-text html))
+      (let ([inlines (markdown-paragraph-inlines p)])
+        (check-equal? '("<b>" "</b>") (map markdown-html-text (filter markdown-html? inlines)))
+        (let ([wiki-links (filter markdown-wiki-link? inlines)])
+          (check-equal? '("t" "u") (map markdown-wiki-link-target wiki-links))
+          (check-equal? '(emphasis) (map markdown-span-kind (markdown-wiki-link-inlines (car wiki-links))))
+          (check-equal? '("l" "u") (map (lambda (w) (markdown-inlines-text (markdown-wiki-link-inlines w)))
+                                        wiki-links)))
+        (check-equal? '(math display-math underline spoiler superscript subscript highlight insert)
+          (map markdown-span-kind (filter markdown-span? inlines)))
+        (let ([references (filter markdown-footnote-reference? inlines)])
+          (check-equal? '(1 2 1) (map markdown-footnote-reference-id references))
+          (check-equal? '(1 1 2) (map markdown-footnote-reference-occurrence references))
+          (check-equal? '("b" "a" "b") (map markdown-footnote-reference-label references)))
+        (check-equal? "a <b>c</b> l u m d n s p b h i x  y" (markdown-inlines-text inlines)))
+      (check-equal? '(1 2) (map markdown-footnote-definition-id definitions))
+      (check-equal? '("b" "a") (map markdown-footnote-definition-label definitions))
+      (check-equal? '(2 1) (map markdown-footnote-definition-reference-count definitions))
+      (check-equal? '("B" "A")
+        (map (lambda (d) (markdown-inlines-text (markdown-footnote-definition-inlines d))) definitions))
+      (check (not (exists markdown-block? definitions))))))
+
+(test "every kind of admonition"
+  (check-equal? '(note tip important warning caution)
+    (map markdown-admonition-kind
+         (markdown-parse "> [!NOTE]\n\n> [!tip]\n\n> [!Important]\n\n> [!WARNING]\n\n> [!caution]\n"
+           ((enum-set-constructor every-flag) '(admonitions))))))
 
 (test "an empty or blank document has no blocks"
   (check-equal? '() (markdown-parse ""))

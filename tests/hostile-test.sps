@@ -13,9 +13,13 @@
       "<!-- comment --> <?php x ?> <![CDATA[ y ]]>"))
   (check-equal? "<script>alert(1)</script>" (plain "<script>alert(1)</script>")))
 
-(test "links that are not http, https or mailto are their text"
+(test "links and images keep their addresses, whatever the scheme"
   (for-each
-    (lambda (document) (check-equal? (list document '()) (list document (links document))))
+    (lambda (document addresses)
+      (check-equal? (list document addresses)
+        (list document
+              (map (lambda (l) (if (markdown-link? l) (markdown-link-href l) (markdown-image-src l)))
+                   (links document)))))
     '("[a](javascript:alert(1))"
       "[a](JavaScript:alert(1))"
       "[a](java&#115;cript:alert(1))"
@@ -33,7 +37,25 @@
       "[a][r]\n\n[r]: javascript:alert(1)"
       "![x](javascript:alert(1))"
       "![x](mailto:a@b.org)"
-      "![x](data:image/png;base64,AAAA)"))
+      "![x](data:image/png;base64,AAAA)")
+    '(("javascript:alert(1)")
+      ("JavaScript:alert(1)")
+      ("javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("\\javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("data:text/html;base64,PHNjcmlwdD4=")
+      ("vbscript:msgbox(1)")
+      ("file:///etc/passwd")
+      ("//evil.example/x")
+      ("/relative" "#frag" "x.html")
+      ("javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("mailto:a@b.org")
+      ("data:image/png;base64,AAAA")))
   (check-equal? "click me" (plain "[click **me**](javascript:alert(1))"))
   (check-equal? '(1) (map markdown-inline-start (texts "[click](javascript:x)"))))
 
@@ -44,13 +66,13 @@
     (map (lambda (l) (if (markdown-link? l) (markdown-link-href l) (markdown-image-src l)))
          (links "[a](https://a.org) [b](HTTP://B.ORG) <mailto:c@d.org> e@f.org www.g.org ![i](https://i.org/i.png)"))))
 
-(test "a link and the image inside it are judged apart"
-  (check-equal? '("https://i.org/i.png")
-    (map markdown-image-src (links "[![x](https://i.org/i.png)](javascript:alert(1))"))))
-
-(test "a refused image inside a kept link leaves its text in the link"
+(test "a link holds the image in its label, whatever their addresses"
+  (check-equal? '("javascript:alert(1)" "https://i.org/i.png")
+    (map (lambda (l) (if (markdown-link? l) (markdown-link-href l) (markdown-image-src l)))
+         (links "[![x](https://i.org/i.png)](javascript:alert(1))")))
   (let ([l (car (links "[![x](javascript:1) y](https://a.org)"))])
-    (check (markdown-link? l))
+    (check-equal? "https://a.org" (markdown-link-href l))
+    (check-equal? "javascript:1" (markdown-image-src (car (markdown-link-inlines l))))
     (check-equal? "x y" (markdown-inlines-text (markdown-link-inlines l)))))
 
 (test "entities are decoded, safely"
@@ -102,7 +124,7 @@
         (check-equal? (list name #t) (list name (< time 2.)))))
     '(shortcut-links-before-parens nested-quotes-before-space empty-nested-quotes
       empty-nested-quotes-spaced blank-lines-in-deep-quotes wide-table reference-far-away
-      unclosed-titles)
+      unclosed-titles nested-items-on-one-line breaks-between-made-up-text)
     (list
       (string-append (repeated 20000 "[a](((((((\n") "\n[a]: https://x.org\n")
       (string-append (make-string 20000 #\>) " x" (make-string 1000000 #\space))
@@ -111,6 +133,25 @@
       (string-append (make-string 2000 #\>) " x\n" (repeated 2000 (string-append (make-string 2000 #\>) "\n")))
       (string-append "|" (repeated 50000 " a |") "\n|" (repeated 50000 "---|") "\n")
       (string-append (repeated 20000 "[a] ") (make-string 1000000 #\newline) "[a]: https://x.org\n")
-      (repeated 20000 "[a](https://x.org \"((((\")\n"))))
+      (repeated 20000 "[a](https://x.org \"((((\")\n")
+      (string-append "x\n\n" (repeated 20000 "> - ") "a\n")
+      (repeated 100000 (string #\nul #\newline)))))
+
+;; md4c reports footnote definitions in the order of their first references,
+;; here alternately from the start and the end of the document, a megabyte
+;; apart; converting each offset by walking from the one before would take
+;; minutes.
+(test "footnote definitions far apart parse in linear time"
+  (define (joined n f) (apply string-append (map f (iota n))))
+  (let* ([n 10000]
+         [document (string-append
+                     (joined n (lambda (i) (format "[^a~a]: t\n\n" i)))
+                     (joined n (lambda (i) (format "[^a~a] [^b~a] " i i)))
+                     "\n\n" (make-string 1000000 #\x) "\n\n"
+                     (joined n (lambda (i) (format "[^b~a]: t\n\n" i))))]
+         [start (real-time)]
+         [blocks (markdown-parse document ((enum-set-constructor markdown-default-flags) '(footnotes)))])
+    (check-equal? (* 2 n) (length (filter markdown-footnote-definition? blocks)))
+    (check (< (- (real-time) start) 2000))))
 
 (test-exit)

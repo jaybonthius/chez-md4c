@@ -8,7 +8,14 @@
     (apply string-append (make-list 3000 "1. [a][r] <https://y.org> www.z.org\n   - nested\n\n"))
     "[r]: https://r.org\n"))
 
-(define expected (map (lambda (d) (blocks->datum (markdown-parse d))) documents))
+(define every-flag (enum-set-universe markdown-default-flags))
+
+(define dialects (vector markdown-default-flags every-flag))
+
+(define (parse-all flags)
+  (map (lambda (d) (blocks->datum (markdown-parse d flags))) documents))
+
+(define expected (vector-map parse-all dialects))
 
 (define (in-threads count thunk)
   (let ([m (make-mutex)] [done (make-condition)] [results '()])
@@ -28,7 +35,7 @@
 
 ;; The documents are moved by collections other threads run while md4c
 ;; reads them, unless they are locked.
-(test "parses on many threads, collecting all the while, agree with one"
+(test "parses on many threads, in two dialects, collecting all the while, agree with one"
   (let ([stop? (box #f)])
     (fork-thread
       (lambda ()
@@ -43,9 +50,9 @@
                              same?
                              (loop (+ n 1)
                                    (and same?
-                                        (equal? expected
-                                          (map (lambda (d) (blocks->datum (markdown-parse d)))
-                                               documents))))))))])
+                                        (let ([dialect (mod n 2)])
+                                          (equal? (vector-ref expected dialect)
+                                                  (parse-all (vector-ref dialects dialect))))))))))])
       (set-box! stop? #t)
       (check-equal? (make-list 8 #t) results))))
 

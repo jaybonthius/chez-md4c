@@ -1,7 +1,7 @@
 (import (chezscheme) (md4c) (check) (support))
 
 (test "the shared object offers only the C half's entries"
-  (check (for-all foreign-entry? '("chez_md4c_parse" "chez_md4c_size" "chez_md4c_take")))
+  (check (for-all foreign-entry? '("chez_md4c_parse" "chez_md4c_size" "chez_md4c_take" "chez_md4c_flag_count")))
   (check-equal? '() (filter foreign-entry? '("md_parse" "entity_lookup" "md_html"))))
 
 (test "long strings cross intact"

@@ -29,12 +29,20 @@
                    (make-string depth #\[) "x" (make-string depth #\]) "\n\n"
                    (make-string depth #\*) "x" (make-string depth #\*) "\n")))
 
+(define prose
+  (repeated 500 "A paragraph of prose wrapped at a fixed width, as a writer\nkeeps it, with *emphasis*, `code` and a [link](https://x.org)\non lines that end in soft breaks, and one that ends in a  \nhard break.\n\n"))
+
+(define default-bits
+  (let ([index (enum-set-indexer (enum-set-universe markdown-default-flags))])
+    (fold-left (lambda (bits flag) (fxlogor bits (fxsll 1 (index flag))))
+      0 (enum-set->list markdown-default-flags))))
+
 (define md4c-events
-  (let ([parse (foreign-procedure "chez_md4c_parse" (u8* size_t) uptr)]
+  (let ([parse (foreign-procedure "chez_md4c_parse" (u8* size_t unsigned) uptr)]
         [size (foreign-procedure "chez_md4c_size" (uptr) size_t)]
         [take! (foreign-procedure "chez_md4c_take" (uptr u8*) void)])
     (lambda (bytes)
-      (let* ([parsed (parse bytes (bytevector-length bytes))]
+      (let* ([parsed (parse bytes (bytevector-length bytes) default-bits)]
              [events (make-bytevector (size parsed))])
         (take! parsed events)
         events))))
@@ -70,3 +78,4 @@
 (bench "unicode" unicode)
 (bench "huge" huge)
 (bench "nested" nested)
+(bench "prose" prose)

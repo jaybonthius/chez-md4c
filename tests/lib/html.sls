@@ -1,11 +1,15 @@
 (library (html)
-  (export blocks->html spec-examples)
+  (export blocks->html spec-examples
+    spec-example-markdown spec-example-html spec-example-options spec-example-line)
   (import (chezscheme) (md4c))
 
+  ;; md4c-html drops a NUL, which its table of characters to escape holds
+  ;; only because strchr finds a string's terminator.
   (define (put-escaped port s)
     (string-for-each
       (lambda (c)
         (case c
+          [(#\nul) (void)]
           [(#\&) (put-string port "&amp;")]
           [(#\<) (put-string port "&lt;")]
           [(#\>) (put-string port "&gt;")]
@@ -34,6 +38,21 @@
         (f (bytevector-u8-ref bv i))
         (loop (fx+ i 1)))))
 
+  (define (span-tags kind)
+    (case kind
+      [(strong) (values "<strong>" "</strong>")]
+      [(emphasis) (values "<em>" "</em>")]
+      [(strikethrough) (values "<del>" "</del>")]
+      [(code) (values "<code>" "</code>")]
+      [(underline) (values "<u>" "</u>")]
+      [(math) (values "<x-equation>" "</x-equation>")]
+      [(display-math) (values "<x-equation type=\"display\">" "</x-equation>")]
+      [(spoiler) (values "<x-spoiler>" "</x-spoiler>")]
+      [(superscript) (values "<sup>" "</sup>")]
+      [(subscript) (values "<sub>" "</sub>")]
+      [(highlight) (values "<mark>" "</mark>")]
+      [(insert) (values "<ins>" "</ins>")]))
+
   (define (put-inlines port inlines)
     (for-each
       (lambda (inline)
@@ -42,14 +61,10 @@
           [(markdown-line-break? inline)
            (put-string port (if (markdown-line-break-hard? inline) "<br>\n" "\n"))]
           [(markdown-span? inline)
-           (let ([tag (case (markdown-span-kind inline)
-                        [(strong) "strong"]
-                        [(emphasis) "em"]
-                        [(strikethrough) "del"]
-                        [(code) "code"])])
-             (put-string port (string-append "<" tag ">"))
+           (let-values ([(open close) (span-tags (markdown-span-kind inline))])
+             (put-string port open)
              (put-inlines port (markdown-span-inlines inline))
-             (put-string port (string-append "</" tag ">")))]
+             (put-string port close))]
           [(markdown-link? inline)
            (put-string port "<a href=\"")
            (put-url-escaped port (markdown-link-href inline))
@@ -62,10 +77,37 @@
            (put-string port "<img src=\"")
            (put-url-escaped port (markdown-image-src inline))
            (put-string port "\" alt=\"")
-           (put-escaped port (markdown-inlines-text (markdown-image-inlines inline)))
+           (put-alt port (markdown-image-inlines inline))
            (put-string port "\"")
            (put-title port (markdown-image-title inline))
-           (put-string port ">")]))
+           (put-string port ">")]
+          [(markdown-html? inline) (put-string port (markdown-html-text inline))]
+          [(markdown-wiki-link? inline)
+           (put-string port "<x-wikilink data-target=\"")
+           (put-escaped port (markdown-wiki-link-target inline))
+           (put-string port "\">")
+           (put-inlines port (markdown-wiki-link-inlines inline))
+           (put-string port "</x-wikilink>")]
+          [(markdown-footnote-reference? inline)
+           (let ([id (markdown-footnote-reference-id inline)])
+             (format port "<sup><a href=\"#fn-~a\" id=\"fnref-~a-~a\">~a</a></sup>"
+               id id (markdown-footnote-reference-occurrence inline) id))]))
+      inlines))
+
+  ;; As md4c-html inside an image: text alone, with a break of either kind
+  ;; as a space.
+  (define (put-alt port inlines)
+    (for-each
+      (lambda (inline)
+        (cond
+          [(markdown-text? inline) (put-escaped port (markdown-text-string inline))]
+          [(markdown-line-break? inline) (put-string port " ")]
+          [(markdown-span? inline) (put-alt port (markdown-span-inlines inline))]
+          [(markdown-link? inline) (put-alt port (markdown-link-inlines inline))]
+          [(markdown-image? inline) (put-alt port (markdown-image-inlines inline))]
+          [(markdown-html? inline) (put-escaped port (markdown-html-text inline))]
+          [(markdown-wiki-link? inline) (put-alt port (markdown-wiki-link-inlines inline))]
+          [(markdown-footnote-reference? inline) (void)]))
       inlines))
 
   (define (put-title port title)
@@ -98,7 +140,9 @@
          (if (string=? language "")
              (put-string port "<pre><code>")
              (begin
-               (put-string port "<pre><code class=\"language-")
+               (put-string port "<pre><code class=\"")
+               (unless (and (>= (string-length language) 9) (string=? (substring language 0 9) "language-"))
+                 (put-string port "language-"))
                (put-escaped port language)
                (put-string port "\">")))
          (put-escaped port (markdown-code-block-text block))
@@ -143,20 +187,47 @@
              (markdown-table-rows block))
            (put-string port "</tbody>\n"))
          (put-string port "</table>\n"))]
-      [(markdown-rule? block) (put-string port "<hr>\n")]))
+      [(markdown-rule? block) (put-string port "<hr>\n")]
+      [(markdown-html-block? block) (put-string port (markdown-html-block-text block))]
+      [(markdown-admonition? block)
+       (let ([kind (symbol->string (markdown-admonition-kind block))])
+         (format port "<div class=\"admonition-~a\"><p class=\"admonition-title\">~a</p>" kind kind)
+         (for-each (lambda (b) (put-block port b #f)) (markdown-admonition-blocks block))
+         (put-string port "</div>\n"))]))
+
+  (define (put-definition port definition)
+    (let ([id (markdown-footnote-definition-id definition)])
+      (format port "<li id=\"fn-~a\">\n" id)
+      (put-inlines port (markdown-footnote-definition-inlines definition))
+      (do ([i 1 (+ i 1)]) ((> i (markdown-footnote-definition-reference-count definition)))
+        (when (> i 1) (put-string port " "))
+        (format port "<a href=\"#fnref-~a-~a\" class=\"footnote-backref\">&#8617;</a>" id i))
+      (put-string port "\n</li>\n")))
 
   (define (blocks->html blocks)
-    (let-values ([(port html) (open-string-output-port)])
+    (let-values ([(port html) (open-string-output-port)]
+                 [(blocks definitions) (partition markdown-block? blocks)])
       (for-each (lambda (b) (put-block port b #f)) blocks)
+      (unless (null? definitions)
+        (put-string port "<section class=\"footnotes\">\n<ol>\n")
+        (for-each (lambda (d) (put-definition port d)) definitions)
+        (put-string port "</ol>\n</section>\n"))
       (html)))
+
+  (define-record-type spec-example (fields markdown html options line))
 
   ;; The file writes a tab as an arrow.
   (define (spec-examples path)
     (define fence "````````````````````````````````")
+    (define (prefix? prefix line)
+      (and (>= (string-length line) (string-length prefix))
+           (string=? (substring line 0 (string-length prefix)) prefix)))
     (define (joined lines)
       (list->string
         (map (lambda (c) (if (char=? c #\x2192) #\tab c))
              (string->list (apply string-append (map (lambda (l) (string-append l "\n")) lines))))))
+    (define (options lines)
+      (apply string-append (map (lambda (l) (string-append " " l)) lines)))
     (let ([lines (call-with-input-file path
                    (lambda (port)
                      (let loop ([lines '()])
@@ -165,14 +236,17 @@
       (let loop ([lines lines] [number 1] [examples '()])
         (cond
           [(null? lines) (reverse examples)]
-          [(string=? (car lines) (string-append fence " example"))
+          [(prefix? (string-append fence " example") (car lines))
            (let collect ([rest (cdr lines)] [part '()] [parts '()] [n (+ number 1)])
              (let ([line (car rest)])
                (cond
                  [(string=? line fence)
                   (let ([parts (reverse (cons (reverse part) parts))])
                     (loop (cdr rest) (+ n 1)
-                          (cons (list (joined (car parts)) (joined (cadr parts)) number) examples)))]
+                          (cons (make-spec-example (joined (car parts)) (joined (cadr parts))
+                                  (if (null? (cddr parts)) "" (options (caddr parts)))
+                                  number)
+                                examples)))]
                  [(string=? line ".") (collect (cdr rest) '() (cons (reverse part) parts) (+ n 1))]
                  [else (collect (cdr rest) (cons line part) parts (+ n 1))])))]
           [else (loop (cdr lines) (+ number 1) examples)]))))
