@@ -14,7 +14,7 @@
 
 (test "text md4c made up has no offsets"
   (let ([inlines (markdown-paragraph-inlines (car (markdown-parse (string #\a #\nul #\b #\newline #\c))))])
-    (check-equal? '((0 1) (#f #f) (2 3) (#f #f) (4 5))
+    (check-equal? '((0 1) (#f #f) (2 3) (3 4) (4 5))
       (map (lambda (i) (list (markdown-inline-start i) (markdown-inline-end i))) inlines))))
 
 (test "spans and links cover their delimiters"
@@ -141,6 +141,31 @@
            (filter markdown-item-task? items)))
     (check-equal? (make-list 7 #f)
       (map markdown-item-task-start (filter markdown-item? (all-blocks (markdown-parse document (with))))))))
+
+(test "a line break covers the spaces, backslash and line ending md4c dropped"
+  (for-each
+    (lambda (document breaks)
+      (check-equal? (list document breaks)
+        (list document
+              (map (lambda (i) (and (markdown-inline-start i) (list (markdown-line-break-hard? i) (source document i))))
+                   (filter markdown-line-break? (all-inlines (markdown-parse document (with 'footnotes))))))))
+    '("a  \nb" "a\\\nb" "a \nb" "a\t\nb" "a\r\nb" "a  \r\nb" "a\rb" "> a\n> b" "> a  \n> b" "a\n   b"
+      "a\\\\\\\nb" "a\\\\\nb" "a *b*  \nc" "`a`\nb" "a [l](u)\nb" "x[^1]\ny\n\n[^1]: n"
+      "[a\nb](u)" "[\nb](u)" "[a\n](u)" "x ![](a)\ny" "![](a)\n![](b)")
+    '(((#t "  \n")) ((#t "\\\n")) ((#f " \n")) ((#f "\t\n")) ((#f "\r\n")) ((#t "  \r\n")) ((#f "\r"))
+      ((#f "\n")) ((#t "  \n")) ((#f "\n"))
+      ((#t "\\\n")) ((#f "\n")) ((#t "  \n")) ((#f "\n")) ((#f "\n")) ((#f "\n"))
+      ((#f "\n")) ((#f "\n")) ((#f "\n")) ((#f "\n")) (#f)))
+  (let ([document "a  \nb\\\nc \nd"])
+    (check-equal? '((1 4) (5 7) (8 10))
+      (map (lambda (i) (list (markdown-inline-start i) (markdown-inline-end i)))
+           (filter markdown-line-break? (all-inlines (markdown-parse document)))))))
+
+(test "a soft break made hard keeps its place"
+  (let ([document "a\nb  \nc\n"])
+    (check-equal? '((#t "\n") (#t "  \n"))
+      (map (lambda (i) (list (markdown-line-break-hard? i) (source document i)))
+           (filter markdown-line-break? (all-inlines (markdown-parse document (with 'hard-soft-breaks))))))))
 
 (test "a block ends after white space md4c keeps as text"
   (for-each

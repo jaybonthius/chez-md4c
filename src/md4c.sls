@@ -98,9 +98,6 @@
   (define-record-type markdown-footnote-reference (parent markdown-inline) (nongenerative) (sealed #t)
     (fields id occurrence label))
 
-  (define soft-break (make-markdown-line-break #f #f #f))
-  (define hard-break (make-markdown-line-break #f #f #t))
-
   ;; In the order of md4c_flags in events.c.
   (define-enumeration markdown-flag
     (collapse-whitespace permissive-atx-headers permissive-url-autolinks permissive-email-autolinks
@@ -202,6 +199,17 @@
         (set! position (fx+ position size))
         (utf8->string bytes)))
 
+    ;; A break that the inline before it did not place ends the line before
+    ;; the next inline that has a start.
+    (define (push items item start end)
+      (if (and start (pair? items) (unplaced-break? (car items)))
+          (let ([hard? (markdown-line-break-hard? (car items))])
+            (let-values ([(from to) (break-before document (escape-start document start) hard?)])
+              (if from
+                  (values (cons* item (make-markdown-line-break from to hard?) (cdr items)) from end)
+                  (values (cons item items) start end))))
+          (values (cons item items) start end)))
+
     (define (read-text!)
       (let ([text (open-output-string)])
         (let loop ([first #f] [last #f])
@@ -219,49 +227,50 @@
                  (loop (or first start) (or end last)))]
               [else (unexpected code)])))))
 
-    (define (read-inline! code items)
+    ;; PREVIOUS-END is where the last inline before this one that has
+    ;; offsets ends.
+    (define (read-inline! code items previous-end)
       (case code
         [(#\t)
          (let* ([start (next-u32!)] [end (fx+ start (next-u32!))])
-           (values (cons (make-markdown-text start end (substring document start end)) items)
-                   start end))]
+           (push items (make-markdown-text start end (substring document start end)) start end))]
         [(#\x)
          (let* ([start (next-offset!)]
                 [end (let ([size (next-u32!)]) (and start (fx+ start size)))])
-           (values (cons (make-markdown-text start end (next-string!)) items) start end))]
-        [(#\n) (values (cons soft-break items) #f #f)]
-        [(#\N) (values (cons hard-break items) #f #f)]
+           (push items (make-markdown-text start end (next-string!)) start end))]
+        [(#\n #\N)
+         (let ([hard? (char=? code #\N)])
+           (let-values ([(start end) (if previous-end
+                                         (break-after document previous-end hard?)
+                                         (values #f #f))])
+             (values (cons (make-markdown-line-break start end hard?) items) start end)))]
         [(#\e #\s #\~ #\` #\u #\$ #\2 #\| #\^ #\, #\= #\+)
          (let-values ([(inlines first last) (read-inlines!)])
            (let-values ([(start end) (span-range document code first last)])
-             (values (cons (make-markdown-span start end (span-kind code) inlines) items)
-                     start end)))]
+             (push items (make-markdown-span start end (span-kind code) inlines) start end)))]
         [(#\a)
          (let* ([href (next-string!)] [title (next-string!)] [autolink? (fx= (next-u8!) 1)])
            (let-values ([(inlines first last) (read-inlines!)])
              (let-values ([(start end) (link-range document first last (next-u32!))])
-               (values (cons (make-markdown-link start end href title autolink? inlines) items)
-                       start end))))]
+               (push items (make-markdown-link start end href title autolink? inlines) start end))))]
         [(#\i)
          (let* ([src (next-string!)] [title (next-string!)])
            (let-values ([(inlines first last) (read-inlines!)])
              (let-values ([(start end) (image-range document first last (next-u32!))])
-               (values (cons (make-markdown-image start end src title inlines) items) start end))))]
+               (push items (make-markdown-image start end src title inlines) start end))))]
         [(#\h)
          (let-values ([(text start end) (read-text!)])
-           (values (cons (make-markdown-html start end text) items) start end))]
+           (push items (make-markdown-html start end text) start end))]
         [(#\w)
          (let ([target (next-string!)])
            (let-values ([(inlines first last) (read-inlines!)])
              (let-values ([(start end) (wiki-link-range document first last)])
-               (values (cons (make-markdown-wiki-link start end target inlines) items)
-                       start end))))]
+               (push items (make-markdown-wiki-link start end target inlines) start end))))]
         [(#\r)
          (let* ([id (next-u32!)] [occurrence (next-u32!)] [at (next-offset!)] [label (next-string!)]
                 [start (and at (fx- at 2))]
                 [end (and at (fx+ at (string-length label) 1))])
-           (values (cons (make-markdown-footnote-reference start end id occurrence label) items)
-                   start end))]
+           (push items (make-markdown-footnote-reference start end id occurrence label) start end))]
         [else (unexpected code)]))
 
     (define (read-inlines!)
@@ -269,7 +278,7 @@
         (let ([code (next-code!)])
           (if (char=? code #\.)
               (values (reverse! items) first last)
-              (let-values ([(items start end) (read-inline! code items)])
+              (let-values ([(items start end) (read-inline! code items last)])
                 (loop items (or first (and start (escape-start document start))) (or end last)))))))
 
     (define (peek-code) (integer->char (bytevector-u8-ref events position)))
@@ -290,7 +299,7 @@
                    (leaf-node first last
                      (let ([inlines (reverse! run)])
                        (lambda (start end blocks) (make-markdown-paragraph start end inlines))))
-                   (let-values ([(run start end) (read-inline! (next-code!) run)])
+                   (let-values ([(run start end) (read-inline! (next-code!) run last)])
                      (loop run (or first start) (or end last))))))])))
 
     (define (read-blocks!)
@@ -485,6 +494,9 @@
       [(#\,) (values #\~ 1)]
       [(#\=) (values #\= 2)]
       [(#\+) (values #\+ 2)]))
+
+  (define (unplaced-break? inline)
+    (and (markdown-line-break? inline) (not (markdown-inline-start inline))))
 
   ;; md4c drops the backslash of an escape, so contents that start with one
   ;; start a character before their first text, where their delimiters are
