@@ -160,18 +160,13 @@
          (let* ([href (next-string!)] [title (next-string!)] [autolink? (fx= (next-u8!) 1)])
            (let-values ([(inlines first last) (read-inlines!)])
              (let-values ([(start end) (link-range document first last (next-u32!))])
-               (values (if (link-address? href)
-                           (cons (make-markdown-link start end href title autolink? inlines) items)
-                           (append (reverse inlines) items))
+               (values (cons (make-markdown-link start end href title autolink? inlines) items)
                        start end))))]
         [(#\i)
          (let* ([src (next-string!)] [title (next-string!)])
            (let-values ([(inlines first last) (read-inlines!)])
              (let-values ([(start end) (image-range document first last (next-u32!))])
-               (values (if (image-address? src)
-                           (cons (make-markdown-image start end src title inlines) items)
-                           (append (reverse inlines) items))
-                       start end))))]
+               (values (cons (make-markdown-image start end src title inlines) items) start end))))]
         [else (unexpected code)]))
 
     (define (read-inlines!)
@@ -353,23 +348,6 @@
       [(#\s) 'strong]
       [(#\~) 'strikethrough]
       [(#\`) 'code]))
-
-  ;; Only http:, https: and, for a link, mailto: addresses are followed,
-  ;; once decoded and in any case. Relative addresses are refused too, so
-  ;; javascript:, data: and vbscript: are refused however they are written.
-  (define (image-address? address)
-    (or (prefix-ci? "http:" address) (prefix-ci? "https:" address)))
-
-  (define (link-address? address)
-    (or (image-address? address) (prefix-ci? "mailto:" address)))
-
-  (define (prefix-ci? prefix s)
-    (let ([n (string-length prefix)])
-      (and (fx<= n (string-length s))
-           (let loop ([i 0])
-             (or (fx= i n)
-                 (and (char=? (char-downcase (string-ref s i)) (string-ref prefix i))
-                      (loop (fx+ i 1))))))))
 
   ;; md4c drops the backslash of an escape, so contents that start with one
   ;; start a character before their first text, where their delimiters are

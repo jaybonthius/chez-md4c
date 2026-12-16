@@ -12,12 +12,6 @@
     (do ([i 0 (+ i 1)]) ((= i length) (document))
       (put-string port (vector-ref pieces (random (vector-length pieces)))))))
 
-(define (followable? address mailto?)
-  (define (prefix? p)
-    (and (<= (string-length p) (string-length address))
-         (string-ci=? p (substring address 0 (string-length p)))))
-  (or (prefix? "http:") (prefix? "https:") (and mailto? (prefix? "mailto:"))))
-
 (define (broken document)
   (define problems '())
   (define (problem! what x) (set! problems (cons (list what x) problems)))
@@ -32,10 +26,6 @@
             (when (and s (not (string=? (substring document s e) (markdown-text-string i)))
                        (not (char=? (string-ref document s) #\&)))
               (problem! 'text-not-its-source (list s e (markdown-text-string i)))))
-          (when (markdown-link? i)
-            (unless (followable? (markdown-link-href i) #t) (problem! 'link-refused (markdown-link-href i))))
-          (when (markdown-image? i)
-            (unless (followable? (markdown-image-src i) #f) (problem! 'image-refused (markdown-image-src i))))
           (let ([children (cond
                             [(markdown-span? i) (markdown-span-inlines i)]
                             [(markdown-link? i) (markdown-link-inlines i)]

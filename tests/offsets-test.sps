@@ -61,7 +61,7 @@
       (check-equal? (list document) (map (lambda (b) (source document b)) (markdown-parse document))))
     '("a\xa0;" "> a\x3000;" "a\f" "a\v" "- a\x2028;")))
 
-(test "an emphasis around a refused link covers the link"
+(test "an emphasis around a link covers the link"
   (let ([document "**[a](javascript:x)** z"])
     (check-equal? '("**[a](javascript:x)**")
       (map (lambda (i) (source document i)) (filter markdown-span? (all-inlines (markdown-parse document)))))))

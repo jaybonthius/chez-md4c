@@ -1,8 +1,7 @@
 (import (chezscheme) (md4c) (check) (html) (support))
 
-;; Raw HTML is read as text and links to anything but http:, https: and
-;; mailto: are their text, so samples with raw HTML or such links render
-;; differently from md4c's HTML; they are only parsed.
+;; Raw HTML is read as text, so samples with raw HTML render differently
+;; from md4c's HTML; they are only parsed.
 (define (raw-html? markdown)
   (let ([n (string-length markdown)])
     (let loop ([i 0])
@@ -11,21 +10,6 @@
                     (let ([c (string-ref markdown (+ i 1))])
                       (or (char-alphabetic? c) (memv c '(#\/ #\! #\?)))))
                (loop (+ i 1)))))))
-
-(define (refused-address? html)
-  (define (refused-after? attribute allowed)
-    (let ([n (string-length attribute)])
-      (let loop ([i 0])
-        (and (<= (+ i n) (string-length html))
-             (or (and (string=? (substring html i (+ i n)) attribute)
-                      (not (exists (lambda (scheme)
-                                     (let ([end (+ i n (string-length scheme))])
-                                       (and (<= end (string-length html))
-                                            (string=? (substring html (+ i n) end) scheme))))
-                                   allowed)))
-                 (loop (+ i 1)))))))
-  (or (refused-after? "href=\"" '("http:" "https:" "mailto:"))
-      (refused-after? "src=\"" '("http:" "https:"))))
 
 ;; The other samples whose HTML differs from md4c's, by file and number
 ;; (from 1): all four are autolinks, which are always on.
@@ -57,7 +41,7 @@
                [markdown (car example)]
                [expected (cadr example)]
                [html (blocks->html (markdown-parse markdown))])
-          (if (or (raw-html? markdown) (refused-address? expected))
+          (if (raw-html? markdown)
               (loop (cdr examples) (+ number 1) compared)
               (let ([same? (string=? (normalized html) (normalized expected))]
                     [expected-same? (not (member (list file number) differences))])
@@ -71,6 +55,6 @@
     (test file (check-equal? compared (check-file file))))
   '("spec.txt" "spec-tables.txt" "spec-tasklists.txt" "spec-strikethrough.txt"
     "spec-permissive-autolinks.txt")
-  '(433 11 5 5 29))
+  '(542 12 5 5 31))
 
 (test-exit)

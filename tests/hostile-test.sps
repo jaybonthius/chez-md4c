@@ -13,9 +13,13 @@
       "<!-- comment --> <?php x ?> <![CDATA[ y ]]>"))
   (check-equal? "<script>alert(1)</script>" (plain "<script>alert(1)</script>")))
 
-(test "links that are not http, https or mailto are their text"
+(test "links and images keep their addresses, whatever the scheme"
   (for-each
-    (lambda (document) (check-equal? (list document '()) (list document (links document))))
+    (lambda (document addresses)
+      (check-equal? (list document addresses)
+        (list document
+              (map (lambda (l) (if (markdown-link? l) (markdown-link-href l) (markdown-image-src l)))
+                   (links document)))))
     '("[a](javascript:alert(1))"
       "[a](JavaScript:alert(1))"
       "[a](java&#115;cript:alert(1))"
@@ -33,7 +37,25 @@
       "[a][r]\n\n[r]: javascript:alert(1)"
       "![x](javascript:alert(1))"
       "![x](mailto:a@b.org)"
-      "![x](data:image/png;base64,AAAA)"))
+      "![x](data:image/png;base64,AAAA)")
+    '(("javascript:alert(1)")
+      ("JavaScript:alert(1)")
+      ("javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("\\javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("data:text/html;base64,PHNjcmlwdD4=")
+      ("vbscript:msgbox(1)")
+      ("file:///etc/passwd")
+      ("//evil.example/x")
+      ("/relative" "#frag" "x.html")
+      ("javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("javascript:alert(1)")
+      ("mailto:a@b.org")
+      ("data:image/png;base64,AAAA")))
   (check-equal? "click me" (plain "[click **me**](javascript:alert(1))"))
   (check-equal? '(1) (map markdown-inline-start (texts "[click](javascript:x)"))))
 
@@ -44,13 +66,13 @@
     (map (lambda (l) (if (markdown-link? l) (markdown-link-href l) (markdown-image-src l)))
          (links "[a](https://a.org) [b](HTTP://B.ORG) <mailto:c@d.org> e@f.org www.g.org ![i](https://i.org/i.png)"))))
 
-(test "a link and the image inside it are judged apart"
-  (check-equal? '("https://i.org/i.png")
-    (map markdown-image-src (links "[![x](https://i.org/i.png)](javascript:alert(1))"))))
-
-(test "a refused image inside a kept link leaves its text in the link"
+(test "a link holds the image in its label, whatever their addresses"
+  (check-equal? '("javascript:alert(1)" "https://i.org/i.png")
+    (map (lambda (l) (if (markdown-link? l) (markdown-link-href l) (markdown-image-src l)))
+         (links "[![x](https://i.org/i.png)](javascript:alert(1))")))
   (let ([l (car (links "[![x](javascript:1) y](https://a.org)"))])
-    (check (markdown-link? l))
+    (check-equal? "https://a.org" (markdown-link-href l))
+    (check-equal? "javascript:1" (markdown-image-src (car (markdown-link-inlines l))))
     (check-equal? "x y" (markdown-inlines-text (markdown-link-inlines l)))))
 
 (test "entities are decoded, safely"
