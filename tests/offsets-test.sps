@@ -167,6 +167,36 @@
       (map (lambda (i) (list (markdown-line-break-hard? i) (source document i)))
            (filter markdown-line-break? (all-inlines (markdown-parse document (with 'hard-soft-breaks))))))))
 
+(test "an item starts on its marker's line, also when nothing follows the marker there"
+  (for-each
+    (lambda (document sources)
+      (check-equal? (list document sources)
+        (list document
+              (map (lambda (b) (source document b))
+                   (filter markdown-item? (all-blocks (markdown-parse document)))))))
+    '("- [ ] one\n- [x] *two*\n- [ ]\n  1. [X] n\n"
+      "- a\n-\n  foo\n"
+      "-\n  - a\n"
+      "- -\n    - a\n"
+      "-\n  -\n    - a\n"
+      "-\n  > - a\n"
+      "-\n      - x\n"
+      "> -\n>   foo\n"
+      "x\n\n1.\n   b\n2. c\n"
+      "-\n  ```\n  x\n  ```\n- b\n"
+      "- [ ]\n  # h\n")
+    '(("- [ ] one" "- [x] *two*" "- [ ]\n  1. [X] n" "  1. [X] n")
+      ("- a" "-\n  foo")
+      ("-\n  - a" "  - a")
+      ("- -\n    - a" "- -\n    - a" "    - a")
+      ("-\n  -\n    - a" "  -\n    - a" "    - a")
+      ("-\n  > - a" "  > - a")
+      ("-\n      - x")
+      ("> -\n>   foo")
+      ("1.\n   b" "2. c")
+      ("-\n  ```\n  x\n  ```" "- b")
+      ("- [ ]\n  # h"))))
+
 (test "a block ends after white space md4c keeps as text"
   (for-each
     (lambda (document)

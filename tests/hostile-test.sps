@@ -124,7 +124,7 @@
         (check-equal? (list name #t) (list name (< time 2.)))))
     '(shortcut-links-before-parens nested-quotes-before-space empty-nested-quotes
       empty-nested-quotes-spaced blank-lines-in-deep-quotes wide-table reference-far-away
-      unclosed-titles)
+      unclosed-titles nested-items-on-one-line)
     (list
       (string-append (repeated 20000 "[a](((((((\n") "\n[a]: https://x.org\n")
       (string-append (make-string 20000 #\>) " x" (make-string 1000000 #\space))
@@ -133,7 +133,8 @@
       (string-append (make-string 2000 #\>) " x\n" (repeated 2000 (string-append (make-string 2000 #\>) "\n")))
       (string-append "|" (repeated 50000 " a |") "\n|" (repeated 50000 "---|") "\n")
       (string-append (repeated 20000 "[a] ") (make-string 1000000 #\newline) "[a]: https://x.org\n")
-      (repeated 20000 "[a](https://x.org \"((((\")\n"))))
+      (repeated 20000 "[a](https://x.org \"((((\")\n")
+      (string-append "x\n\n" (repeated 20000 "> - ") "a\n"))))
 
 ;; md4c reports footnote definitions in the order of their first references,
 ;; here alternately from the start and the end of the document, a megabyte

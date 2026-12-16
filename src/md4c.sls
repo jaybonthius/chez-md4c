@@ -161,10 +161,11 @@
                (md4c-take-events! parsed events)
                events)))))
 
-  ;; TAGGED? is for a container whose first line holds its tag and none of
-  ;; its children.
+  ;; OPENING counts the list items that open on the line of CONTENT-START,
+  ;; each with its marker there. TAGGED? is for a container whose first line
+  ;; holds its tag and none of its children.
   (define-record-type node (nongenerative) (sealed #t)
-    (fields children first last content-start tail-lines fence quote? tagged? build))
+    (fields children first last content-start opening tail-lines fence quote? tagged? build))
 
   ;; A generator of top-level blocks rather than a list of them, so that
   ;; each is converted as soon as the one after it is read and the document
@@ -310,7 +311,7 @@
               (values (reverse! nodes) first last)))))
 
     (define (leaf-node first last build)
-      (make-node '() first last (and first (line-start document first)) (if first 0 1) #f #f #f build))
+      (make-node '() first last (and first (line-start document first)) 0 (if first 0 1) #f #f #f build))
 
     (define (tail-lines children)
       (let loop ([children children] [tail 0] [contents? #f])
@@ -323,8 +324,36 @@
       (let-values ([(tail contents?) (tail-lines children)])
         (make-node children first last
           (and (pair? children) (node-content-start (car children)))
+          (if (pair? children) (node-opening (car children)) 0)
           (if contents? tail (fxmax tail 1))
           #f quote? #f build)))
+
+    ;; Items nested on one line all ask about it, and share their first text.
+    (define known-markers (make-eqv-hashtable))
+
+    ;; md4c reports nothing on an item's first line when it holds only the
+    ;; item's marker and task box, and an item opens with at most one such
+    ;; line. So an item starts on its first child's line when that line holds
+    ;; a marker for it and for each item that opens there inside it, and
+    ;; otherwise on the line above.
+    (define (item-node children first last build)
+      (let-values ([(tail contents?) (tail-lines children)])
+        (let* ([child (and (pair? children) (car children))]
+               [line (and child (node-content-start child))]
+               [needed (if child (fx+ (node-opening child) 1) 1)])
+          (let-values ([(start opening)
+                        (cond
+                          [(not line) (values #f 0)]
+                          [(or (fx= line 0)
+                               (fx>= (or (hashtable-ref known-markers line #f)
+                                         (let ([markers (list-markers document line first)])
+                                           (hashtable-set! known-markers line markers)
+                                           markers))
+                                     needed))
+                           (values line needed)]
+                          [else (values (previous-line-start document line) 1)])])
+            (make-node children first last start opening (if contents? tail (fxmax tail 1))
+              #f #f #f build)))))
 
     ;; md4c reads the line of the tag as blank, so only blank lines lie
     ;; between it and the first child.
@@ -333,6 +362,7 @@
         (make-node children first last
           (let ([child (and (pair? children) (node-content-start (car children)))])
             (and child (previous-filled-line document child)))
+          0
           (if contents? tail (fx+ tail 1))
           #f #t #t build)))
 
@@ -345,7 +375,7 @@
         [(#\H)
          (let ([level (next-u8!)])
            (let-values ([(inlines first last) (read-inlines!)])
-             (make-node '() first last (and first (line-start document first))
+             (make-node '() first last (and first (line-start document first)) 0
                ;; A setext heading's underline follows its text.
                (cond
                  [(not first) 1]
@@ -369,7 +399,7 @@
         [(#\L)
          (let* ([mark (integer->char (next-u8!))] [mark-at (next-offset!)])
            (let-values ([(children first last) (read-blocks!)])
-             (container-node children first last #f
+             (item-node children first last
                (lambda (start end blocks)
                  (make-markdown-item start end (not (char=? mark #\nul)) (and (memv mark '(#\x #\X)) #t)
                    (and mark-at (fx- mark-at 1)) blocks)))))]
@@ -415,6 +445,7 @@
               [info-start (line-start document info-start)]
               [first (previous-filled-line document (line-start document first))]
               [else #f])
+            0
             (cond
               [(not first) 1]
               [(and fence
@@ -452,7 +483,7 @@
              (let* ([rows (reverse! rows)]
                     [header (if (pair? rows) (car rows) '())]
                     [body (if (pair? rows) (cdr rows) '())])
-               (make-node '() first last (and first (line-start document first))
+               (make-node '() first last (and first (line-start document first)) 0
                  (cond
                    [(not last-row) (fx+ count 1)]
                    [(fx= last-row 0) count]
@@ -600,6 +631,31 @@
         (skip-lines document
           (next-line-start document (first-filled-line document i line-markers quotes))
           (fx- count 1) line-markers quotes)))
+
+  ;; FIRST, the first text of the item whose line LINE may be, ends the
+  ;; search, so that a marker in that text, as in an indented code block's,
+  ;; does not count.
+  (define (list-markers document line first)
+    (let ([end (let ([end (line-end document line)]) (if (and first (fx<= line first end)) first end))])
+      (let loop ([i line] [count 0])
+        (cond
+          [(fx>= i end) count]
+          [(memv (string-ref document i) '(#\space #\tab #\>)) (loop (fx+ i 1) count)]
+          [(list-marker-end document i end) => (lambda (j) (loop j (fx+ count 1)))]
+          [else count]))))
+
+  (define (list-marker-end document i end)
+    (let ([after (if (memv (string-ref document i) '(#\- #\+ #\*))
+                     (fx+ i 1)
+                     (let digits ([j i])
+                       (cond
+                         [(and (fx< j end) (fx< (fx- j i) 9) (char<=? #\0 (string-ref document j) #\9))
+                          (digits (fx+ j 1))]
+                         [(and (fx< i j) (fx< j end) (memv (string-ref document j) '(#\. #\)))) (fx+ j 1)]
+                         [else #f])))])
+      (and after
+           (or (fx= after end) (memv (string-ref document after) '(#\space #\tab #\newline #\return)))
+           after)))
 
   (define (atx-heading-text? document i)
     (let loop ([i i])
