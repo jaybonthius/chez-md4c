@@ -185,7 +185,7 @@
 
 ;; md2html runs for the first of them only, since a process for each of
 ;; 20,000 would take most of the test's time.
-(test "random documents in random dialects keep every invariant"
+(test "random documents, half in the default dialect and half in random ones, keep every invariant"
   (random-seed 20261111)
   (let loop ([i 0] [compared '()])
     (if (= i 20000)
@@ -195,7 +195,8 @@
               (check-equal? (list (car job) (cadr job) expected) (list (car job) (cadr job) (caddr job))))
             compared
             (md2html "random" (map (lambda (job) (cons (car job) (cadr job))) compared))))
-        (let ([document (random-document (+ 1 (random 40)))] [flags (random-flags)])
+        (let ([document (random-document (+ 1 (random 40)))]
+              [flags (if (even? i) markdown-default-flags (random-flags))])
           (check-equal? (list document (enum-set->list flags) '())
             (list document (enum-set->list flags) (broken document flags)))
           (loop (+ i 1)
