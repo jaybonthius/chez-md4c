@@ -1,5 +1,6 @@
 (library (html)
-  (export blocks->html spec-examples)
+  (export blocks->html spec-examples
+    spec-example-markdown spec-example-html spec-example-options spec-example-line)
   (import (chezscheme) (md4c))
 
   (define (put-escaped port s)
@@ -98,7 +99,9 @@
          (if (string=? language "")
              (put-string port "<pre><code>")
              (begin
-               (put-string port "<pre><code class=\"language-")
+               (put-string port "<pre><code class=\"")
+               (unless (and (>= (string-length language) 9) (string=? (substring language 0 9) "language-"))
+                 (put-string port "language-"))
                (put-escaped port language)
                (put-string port "\">")))
          (put-escaped port (markdown-code-block-text block))
@@ -150,13 +153,20 @@
       (for-each (lambda (b) (put-block port b #f)) blocks)
       (html)))
 
+  (define-record-type spec-example (fields markdown html options line))
+
   ;; The file writes a tab as an arrow.
   (define (spec-examples path)
     (define fence "````````````````````````````````")
+    (define (prefix? prefix line)
+      (and (>= (string-length line) (string-length prefix))
+           (string=? (substring line 0 (string-length prefix)) prefix)))
     (define (joined lines)
       (list->string
         (map (lambda (c) (if (char=? c #\x2192) #\tab c))
              (string->list (apply string-append (map (lambda (l) (string-append l "\n")) lines))))))
+    (define (options lines)
+      (apply string-append (map (lambda (l) (string-append " " l)) lines)))
     (let ([lines (call-with-input-file path
                    (lambda (port)
                      (let loop ([lines '()])
@@ -165,14 +175,17 @@
       (let loop ([lines lines] [number 1] [examples '()])
         (cond
           [(null? lines) (reverse examples)]
-          [(string=? (car lines) (string-append fence " example"))
+          [(prefix? (string-append fence " example") (car lines))
            (let collect ([rest (cdr lines)] [part '()] [parts '()] [n (+ number 1)])
              (let ([line (car rest)])
                (cond
                  [(string=? line fence)
                   (let ([parts (reverse (cons (reverse part) parts))])
                     (loop (cdr rest) (+ n 1)
-                          (cons (list (joined (car parts)) (joined (cadr parts)) number) examples)))]
+                          (cons (make-spec-example (joined (car parts)) (joined (cadr parts))
+                                  (if (null? (cddr parts)) "" (options (caddr parts)))
+                                  number)
+                                examples)))]
                  [(string=? line ".") (collect (cdr rest) '() (cons (reverse part) parts) (+ n 1))]
                  [else (collect (cdr rest) (cons line part) parts (+ n 1))])))]
           [else (loop (cdr lines) (+ number 1) examples)]))))

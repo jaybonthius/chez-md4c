@@ -30,6 +30,13 @@ SANITIZE_CFLAGS := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
 SANITIZE_ENV := ASAN_OPTIONS=detect_leaks=0 \
   LD_PRELOAD=$(shell $(CC) -print-file-name=libasan.so):$(shell $(CC) -print-file-name=libubsan.so)
 
+# md4c's CMake build gives md2html its version, which only --version
+# prints. CFLAGS are left out, since the sanitizers are for this library's
+# C, not the reference's.
+MD2HTML := $(OBJ)/tests/md2html
+MD2HTML_SOURCES := vendor/md4c/md2html/md2html.c vendor/md4c/md2html/cmdline.c \
+  $(MD4C)/md4c.c $(MD4C)/md4c-html.c $(MD4C)/entity.c
+
 .PHONY: build test sanitize bench clean $(TESTS:%=run/%)
 
 # Phony so that Chez, which tracks what each object was built against,
@@ -41,12 +48,17 @@ $(SHARED_OBJECT): $(C_SOURCES) $(MD4C)/md4c.h $(MD4C)/entity.h
 	@mkdir -p $(@D)
 	$(CAP) $(CC) $(CFLAGS) $(SHARED_CFLAGS) -o $@ $(C_SOURCES)
 
+$(MD2HTML): $(MD2HTML_SOURCES) $(MD4C)/md4c.h $(MD4C)/md4c-html.h
+	@mkdir -p $(@D)
+	$(CAP) $(CC) -O2 -I$(MD4C) -DMD_VERSION_MAJOR=0 -DMD_VERSION_MINOR=0 -DMD_VERSION_RELEASE=0 \
+	  -o $@ $(MD2HTML_SOURCES)
+
 # One process per test file, so a crash or leaked global state stays inside
 # its file.
 test: $(TESTS:%=run/%)
 
-$(TESTS:%=run/%): run/%: build
-	@$(CAP) env $(TEST_ENV) $(RUN) ./$(OBJ)/$(*:.sps=.so)
+$(TESTS:%=run/%): run/%: build $(MD2HTML)
+	@$(CAP) env MD2HTML=$(MD2HTML) $(TEST_ENV) $(RUN) ./$(OBJ)/$(*:.sps=.so)
 
 # A build of its own, so that the ordinary one is never left sanitized.
 sanitize:
