@@ -10,11 +10,12 @@
 
 (define every-flag (enum-set-universe markdown-default-flags))
 
-(define (parse-all)
-  (map (lambda (d) (list (blocks->datum (markdown-parse d)) (blocks->datum (markdown-parse d every-flag))))
-       documents))
+(define dialects (vector markdown-default-flags every-flag))
 
-(define expected (parse-all))
+(define (parse-all flags)
+  (map (lambda (d) (blocks->datum (markdown-parse d flags))) documents))
+
+(define expected (vector-map parse-all dialects))
 
 (define (in-threads count thunk)
   (let ([m (make-mutex)] [done (make-condition)] [results '()])
@@ -48,7 +49,10 @@
                          (if (= n 20)
                              same?
                              (loop (+ n 1)
-                                   (and same? (equal? expected (parse-all))))))))])
+                                   (and same?
+                                        (let ([dialect (mod n 2)])
+                                          (equal? (vector-ref expected dialect)
+                                                  (parse-all (vector-ref dialects dialect))))))))))])
       (set-box! stop? #t)
       (check-equal? (make-list 8 #t) results))))
 
