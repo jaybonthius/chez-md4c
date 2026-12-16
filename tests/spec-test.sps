@@ -16,10 +16,8 @@
     "spec-strikethrough.txt" "spec-subscripts.txt" "spec-superscripts.txt" "spec-tables.txt"
     "spec-tasklists.txt" "spec-underline.txt" "spec-wiki-links.txt"))
 
-;; Each example is read with the options its file gives it, with
-;; markdown-parse's default and with every flag. Blank lines kept as blocks
-;; have no records, so an example that asks for them is read only the other
-;; two ways.
+;; Blank lines kept as blocks have no records, so an example that asks for
+;; them is read only with the default and with every flag.
 (define (runs example)
   (let ([own (spec-example-options example)]
         [others (list (list default-options markdown-parse)

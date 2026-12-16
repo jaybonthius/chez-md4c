@@ -233,8 +233,6 @@
                  (loop (or first start) (or end last)))]
               [else (unexpected code)])))))
 
-    ;; PREVIOUS-END is where the last inline before this one that has
-    ;; offsets ends.
     (define (read-inline! code items previous-end)
       (case code
         [(#\t)
