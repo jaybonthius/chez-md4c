@@ -53,7 +53,10 @@
     (fields ordered? first-number tight? items))
 
   (define-record-type markdown-item (parent markdown-block) (nongenerative) (sealed #t)
-    (fields task? checked? task-start blocks))
+    (fields checked? task-start blocks))
+
+  (define (markdown-item-task? item)
+    (and (markdown-item-task-start item) #t))
 
   (define-record-type markdown-table (parent markdown-block) (nongenerative) (sealed #t)
     (fields alignments header rows))
@@ -162,10 +165,12 @@
                events)))))
 
   ;; OPENING counts the list items that open on the line of CONTENT-START,
-  ;; each with its marker there. TAGGED? is for a container whose first line
-  ;; holds its tag and none of its children.
+  ;; each with its marker there. QUOTE is #f, quote, or tagged for a quote
+  ;; whose first line holds its tag and none of its children. A node takes
+  ;; ten words; one field more makes it twelve, since Chez allocates pairs
+  ;; of words, and slows parsing a document of many lists by a tenth.
   (define-record-type node (nongenerative) (sealed #t)
-    (fields children first last content-start opening tail-lines fence quote? tagged? build))
+    (fields children first last content-start opening tail-lines fence quote build))
 
   ;; A generator of top-level blocks rather than a list of them, so that
   ;; each is converted as soon as the one after it is read and the document
@@ -311,7 +316,7 @@
               (values (reverse! nodes) first last)))))
 
     (define (leaf-node first last build)
-      (make-node '() first last (and first (line-start document first)) 0 (if first 0 1) #f #f #f build))
+      (make-node '() first last (and first (line-start document first)) 0 (if first 0 1) #f #f build))
 
     (define (tail-lines children)
       (let loop ([children children] [tail 0] [contents? #f])
@@ -320,16 +325,27 @@
           [(node-last (car children)) (loop (cdr children) (node-tail-lines (car children)) #t)]
           [else (loop (cdr children) (fx+ tail (node-tail-lines (car children))) contents?)])))
 
-    (define (container-node children first last quote? build)
+    (define (container-node children first last quote build)
       (let-values ([(tail contents?) (tail-lines children)])
         (make-node children first last
           (and (pair? children) (node-content-start (car children)))
           (if (pair? children) (node-opening (car children)) 0)
           (if contents? tail (fxmax tail 1))
-          #f quote? #f build)))
+          #f quote build)))
 
     ;; Items nested on one line all ask about it, and share their first text.
-    (define known-markers (make-eqv-hashtable))
+    ;; Most items open alone, so the table is made only for nested ones.
+    (define known-markers #f)
+
+    (define (markers line first needed)
+      (if (fx= needed 1)
+          (list-markers document line first 1)
+          (begin
+            (unless known-markers (set! known-markers (make-eqv-hashtable)))
+            (or (hashtable-ref known-markers line #f)
+                (let ([markers (list-markers document line first (most-positive-fixnum))])
+                  (hashtable-set! known-markers line markers)
+                  markers)))))
 
     ;; md4c reports nothing on an item's first line when it holds only the
     ;; item's marker and task box, and an item opens with at most one such
@@ -344,16 +360,11 @@
           (let-values ([(start opening)
                         (cond
                           [(not line) (values #f 0)]
-                          [(or (fx= line 0)
-                               (fx>= (or (hashtable-ref known-markers line #f)
-                                         (let ([markers (list-markers document line first)])
-                                           (hashtable-set! known-markers line markers)
-                                           markers))
-                                     needed))
+                          [(or (fx= line 0) (fx>= (markers line first needed) needed))
                            (values line needed)]
                           [else (values (previous-line-start document line) 1)])])
             (make-node children first last start opening (if contents? tail (fxmax tail 1))
-              #f #f #f build)))))
+              #f #f build)))))
 
     ;; md4c reads the line of the tag as blank, so only blank lines lie
     ;; between it and the first child.
@@ -364,7 +375,7 @@
             (and child (previous-filled-line document child)))
           0
           (if contents? tail (fx+ tail 1))
-          #f #t #t build)))
+          #f 'tagged build)))
 
     (define (read-block! code)
       (case code
@@ -381,12 +392,12 @@
                  [(not first) 1]
                  [(atx-heading-text? document first) 0]
                  [else 1])
-               #f #f #f
+               #f #f
                (lambda (start end blocks) (make-markdown-heading start end level inlines)))))]
         [(#\C) (read-code-block!)]
         [(#\Q)
          (let-values ([(children first last) (read-blocks!)])
-           (container-node children first last #t
+           (container-node children first last 'quote
              (lambda (start end blocks) (make-markdown-quote start end blocks))))]
         [(#\U #\O)
          (let* ([ordered? (char=? code #\O)]
@@ -401,8 +412,8 @@
            (let-values ([(children first last) (read-blocks!)])
              (item-node children first last
                (lambda (start end blocks)
-                 (make-markdown-item start end (not (char=? mark #\nul)) (and (memv mark '(#\x #\X)) #t)
-                   (and mark-at (fx- mark-at 1)) blocks)))))]
+                 (make-markdown-item start end (and (memv mark '(#\x #\X)) #t) (and mark-at (fx- mark-at 1))
+                   blocks)))))]
         [(#\M)
          (let-values ([(text first last) (read-text!)])
            (leaf-node first last
@@ -454,7 +465,7 @@
                       fence))
                1]
               [else 0])
-            fence #f #f
+            fence #f
             (lambda (start end blocks)
               (make-markdown-code-block start end (and fence #t) info language text))))))
 
@@ -488,7 +499,7 @@
                    [(not last-row) (fx+ count 1)]
                    [(fx= last-row 0) count]
                    [else (fx- count (fx+ last-row 1))])
-                 #f #f #f
+                 #f #f
                  (lambda (start end blocks)
                    (make-markdown-table start end alignments header body))))]
             [(#\R)
@@ -635,11 +646,11 @@
   ;; FIRST, the first text of the item whose line LINE may be, ends the
   ;; search, so that a marker in that text, as in an indented code block's,
   ;; does not count.
-  (define (list-markers document line first)
-    (let ([end (let ([end (line-end document line)]) (if (and first (fx<= line first end)) first end))])
+  (define (list-markers document line first limit)
+    (let ([end (if (and first (fx<= line first)) first (string-length document))])
       (let loop ([i line] [count 0])
         (cond
-          [(fx>= i end) count]
+          [(or (fx= count limit) (fx>= i end)) count]
           [(memv (string-ref document i) '(#\space #\tab #\>)) (loop (fx+ i 1) count)]
           [(list-marker-end document i end) => (lambda (j) (loop j (fx+ count 1)))]
           [else count]))))
@@ -918,7 +929,7 @@
                            ;; Inside a quote, a line of its markers alone is
                            ;; blank, unless the quote is empty: then the line
                            ;; is the quote.
-                           (if (and (node-quote? previous) (pair? (node-children previous)))
+                           (if (and (node-quote previous) (pair? (node-children previous)))
                                (fx+ quotes 1)
                                quotes))]
                   [fence (and (not (node-last previous)) (node-fence previous))])
@@ -954,8 +965,8 @@
                 (loop following next
                       (cons ((node-build node) from to
                              (convert-blocks document line-markers (list-reader (node-children node))
-                               (if (node-tagged? node) (fxmin to (next-line-start document from)) from)
-                               to line markers (if (node-quote? node) (fx+ quotes 1) quotes)))
+                               (if (eq? (node-quote node) 'tagged) (fxmin to (next-line-start document from)) from)
+                               to line markers (if (node-quote node) (fx+ quotes 1) quotes)))
                             blocks))))))))
 
   (define (list-reader items)
