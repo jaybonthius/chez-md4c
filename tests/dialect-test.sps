@@ -122,7 +122,10 @@
     (enum-set->list markdown-default-flags))
   (let ([document "| a |\n|---|\n\n- [x] ~~b~~ www.x.org <i>c</i>\n"])
     (check-equal? (blocks->datum (markdown-parse document))
-      (blocks->datum (markdown-parse document markdown-default-flags)))))
+      (blocks->datum
+        (markdown-parse document
+          (markdown-flags tables strikethrough tasklists permissive-url-autolinks
+            permissive-email-autolinks permissive-www-autolinks no-html-blocks no-html-spans))))))
 
 (test "flags are checked"
   (check-raises assertion-violation? (markdown-parse "x" '(tables)))

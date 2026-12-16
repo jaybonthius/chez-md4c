@@ -220,6 +220,34 @@
     '("`\nfoo`" "`foo\n`" "``\nfoo\n``" "> `\n> foo`" "`` `a` ``" "` a `" "$\nx$" "||a\n ||")
     '(("`\nfoo`") ("`foo\n`") ("``\nfoo\n``") ("`\n> foo`") ("`` `a` ``") ("` a `") ("$\nx$") ("||a\n ||" "\n"))))
 
+(test "footnote offsets stay in characters when md4c jumps a kilobyte back and forth"
+  (define (joined n f) (apply string-append (map f (iota n))))
+  (let* ([n 300]
+         [document (string-append
+                     (joined n (lambda (i) (format "[^a~a]: é ~a 😀\n\n" i i)))
+                     (joined n (lambda (i) (format "日本[^a~a] é[^b~a] " i i)))
+                     "\n\n" (joined 400 (lambda (i) "é日😀 ")) "\n\n"
+                     (joined n (lambda (i) (format "[^b~a]: 日 ~a é\n\n" i i))))]
+         [blocks (markdown-parse document (with 'footnotes))]
+         [definitions (filter markdown-footnote-definition? blocks)]
+         [references (filter markdown-footnote-reference? (all-inlines blocks))])
+    (check (> (bytevector-length (string->utf8 document)) (* 4 1024)))
+    (check-equal? (* 2 n) (length definitions))
+    (check-equal? (* 2 n) (length references))
+    (for-each
+      (lambda (d)
+        (check-equal? (string-append "[^" (markdown-footnote-definition-label d) "]:")
+          (let ([source (source document d)])
+            (substring source 0 (+ 4 (string-length (markdown-footnote-definition-label d)))))))
+      definitions)
+    (for-each
+      (lambda (r)
+        (check-equal? (string-append "[^" (markdown-footnote-reference-label r) "]") (source document r)))
+      references)
+    (for-each
+      (lambda (t) (check-equal? (markdown-text-string t) (source document t)))
+      (filter markdown-text? (all-inlines definitions)))))
+
 (test "a block ends after white space md4c keeps as text"
   (for-each
     (lambda (document)

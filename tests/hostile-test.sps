@@ -124,7 +124,7 @@
         (check-equal? (list name #t) (list name (< time 2.)))))
     '(shortcut-links-before-parens nested-quotes-before-space empty-nested-quotes
       empty-nested-quotes-spaced blank-lines-in-deep-quotes wide-table reference-far-away
-      unclosed-titles nested-items-on-one-line)
+      unclosed-titles nested-items-on-one-line breaks-between-made-up-text)
     (list
       (string-append (repeated 20000 "[a](((((((\n") "\n[a]: https://x.org\n")
       (string-append (make-string 20000 #\>) " x" (make-string 1000000 #\space))
@@ -134,20 +134,21 @@
       (string-append "|" (repeated 50000 " a |") "\n|" (repeated 50000 "---|") "\n")
       (string-append (repeated 20000 "[a] ") (make-string 1000000 #\newline) "[a]: https://x.org\n")
       (repeated 20000 "[a](https://x.org \"((((\")\n")
-      (string-append "x\n\n" (repeated 20000 "> - ") "a\n"))))
+      (string-append "x\n\n" (repeated 20000 "> - ") "a\n")
+      (repeated 100000 (string #\nul #\newline)))))
 
 ;; md4c reports footnote definitions in the order of their first references,
 ;; here alternately from the start and the end of the document, a megabyte
 ;; apart; converting each offset by walking from the one before would take
 ;; minutes.
 (test "footnote definitions far apart parse in linear time"
-  (define (repeated n f) (apply string-append (map f (iota n))))
+  (define (joined n f) (apply string-append (map f (iota n))))
   (let* ([n 10000]
          [document (string-append
-                     (repeated n (lambda (i) (format "[^a~a]: t\n\n" i)))
-                     (repeated n (lambda (i) (format "[^a~a] [^b~a] " i i)))
+                     (joined n (lambda (i) (format "[^a~a]: t\n\n" i)))
+                     (joined n (lambda (i) (format "[^a~a] [^b~a] " i i)))
                      "\n\n" (make-string 1000000 #\x) "\n\n"
-                     (repeated n (lambda (i) (format "[^b~a]: t\n\n" i))))]
+                     (joined n (lambda (i) (format "[^b~a]: t\n\n" i))))]
          [start (real-time)]
          [blocks (markdown-parse document ((enum-set-constructor markdown-default-flags) '(footnotes)))])
     (check-equal? (* 2 n) (length (filter markdown-footnote-definition? blocks)))
