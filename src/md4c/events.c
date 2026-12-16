@@ -23,10 +23,20 @@ typedef struct {
      order, so a cursor makes converting them linear in the document. */
   size_t byte_cursor;
   size_t char_cursor;
+  /* Footnote definitions arrive after the document in the order of their
+     first references, so their offsets can jump from one end of it to the
+     other each time; the cursor then starts from the character count kept
+     for every CHAR_STRIDE bytes. */
+  size_t *char_counts;
   size_t *pending;
   size_t pending_count;
   size_t pending_capacity;
+  int html_block;
+  int html_open;
+  int html_newline;
 } events;
+
+#define CHAR_STRIDE 1024
 
 static int grow(events *out, size_t more) {
   if (out->failed) return 0;
@@ -77,9 +87,28 @@ static int in_document(const events *out, const MD_CHAR *text, size_t size) {
   return at >= start && at - start <= out->document_size && size <= out->document_size - (at - start);
 }
 
+static void count_chars(events *out) {
+  const unsigned char *d = (const unsigned char *)out->document;
+  size_t *counts = malloc((out->document_size / CHAR_STRIDE + 1) * sizeof *counts);
+  if (!counts) { out->failed = 1; return; }
+  size_t chars = 0;
+  for (size_t i = 0; i < out->document_size; i++) {
+    if (i % CHAR_STRIDE == 0) counts[i / CHAR_STRIDE] = chars;
+    if ((d[i] & 0xc0) != 0x80) chars++;
+  }
+  if (out->document_size % CHAR_STRIDE == 0) counts[out->document_size / CHAR_STRIDE] = chars;
+  out->char_counts = counts;
+}
+
 static uint32_t char_offset(events *out, const MD_CHAR *text) {
   size_t byte = (size_t)(text - out->document);
   const unsigned char *d = (const unsigned char *)out->document;
+  if (!out->char_counts && byte + CHAR_STRIDE < out->byte_cursor) count_chars(out);
+  if (out->char_counts &&
+      (byte + CHAR_STRIDE < out->byte_cursor || out->byte_cursor + CHAR_STRIDE < byte)) {
+    out->byte_cursor = byte - byte % CHAR_STRIDE;
+    out->char_cursor = out->char_counts[byte / CHAR_STRIDE];
+  }
   while (out->byte_cursor < byte) {
     if ((d[out->byte_cursor] & 0xc0) != 0x80) out->char_cursor++;
     out->byte_cursor++;
@@ -208,8 +237,22 @@ static void resolve_pending(events *out, uint32_t offset) {
   out->pending_count = 0;
 }
 
+/* md4c reports raw HTML in a line of text only as text of its own type, so
+   each tag's event is opened and closed here. */
+static void close_html(events *out) {
+  if (out->html_open) {
+    put_u8(out, '.');
+    out->html_open = 0;
+  }
+}
+
+static uint32_t document_end(events *out) {
+  return char_offset(out, out->document + out->document_size);
+}
+
 static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
   events *out = userdata;
+  close_html(out);
   switch (type) {
   case MD_BLOCK_P: put_u8(out, 'P'); break;
   case MD_BLOCK_H:
@@ -244,6 +287,29 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
     break;
   }
   case MD_BLOCK_HR: put_u8(out, '-'); break;
+  case MD_BLOCK_HTML:
+    put_u8(out, 'M');
+    out->html_block = 1;
+    break;
+  case MD_BLOCK_ADMONITION:
+    put_u8(out, 'A');
+    put_attribute(out, &((MD_BLOCK_ADMONITION_DETAIL *)detail)->type);
+    break;
+  /* The definitions follow the document's own blocks, whose list ends
+     here. No link of the document reaches into them. */
+  case MD_BLOCK_FOOTNOTE_DEF_SECTION:
+    resolve_pending(out, document_end(out));
+    put_u8(out, '.');
+    break;
+  case MD_BLOCK_FOOTNOTE_DEF: {
+    MD_BLOCK_FOOTNOTE_DEF_DETAIL *d = detail;
+    put_u8(out, 'F');
+    put_u32(out, d->id);
+    put_u32(out, d->ref_count);
+    put_u32(out, attribute_offset(out, &d->label));
+    put_attribute(out, &d->label);
+    break;
+  }
   case MD_BLOCK_TABLE: put_u8(out, 'T'); break;
   case MD_BLOCK_TR: put_u8(out, 'R'); break;
   case MD_BLOCK_TH:
@@ -261,15 +327,27 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
   return out->failed;
 }
 
-/* Blocks the reader does not see (a table's head and body, and kinds the
-   parse flags exclude) leave their contents to their parent. */
+/* Blocks the reader does not see (a table's head and body) leave their
+   contents to their parent. */
 static int on_leave_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
   events *out = userdata;
   (void)detail;
+  close_html(out);
   switch (type) {
+  case MD_BLOCK_HTML:
+    out->html_block = 0;
+    put_u8(out, '.');
+    break;
+  /* The next definition reported may lie anywhere in the document, so the
+     text after this one's last link is not where that link's tail ends. */
+  case MD_BLOCK_FOOTNOTE_DEF:
+    resolve_pending(out, document_end(out));
+    put_u8(out, '.');
+    break;
   case MD_BLOCK_DOC: case MD_BLOCK_P: case MD_BLOCK_H: case MD_BLOCK_CODE: case MD_BLOCK_QUOTE:
   case MD_BLOCK_UL: case MD_BLOCK_OL: case MD_BLOCK_LI: case MD_BLOCK_HR:
   case MD_BLOCK_TABLE: case MD_BLOCK_TR: case MD_BLOCK_TH: case MD_BLOCK_TD:
+  case MD_BLOCK_ADMONITION:
     put_u8(out, '.');
     break;
   default: break;
@@ -279,11 +357,37 @@ static int on_leave_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
 
 static int on_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
   events *out = userdata;
+  close_html(out);
   switch (type) {
   case MD_SPAN_EM: put_u8(out, 'e'); break;
   case MD_SPAN_STRONG: put_u8(out, 's'); break;
   case MD_SPAN_DEL: put_u8(out, '~'); break;
   case MD_SPAN_CODE: put_u8(out, '`'); break;
+  case MD_SPAN_U: put_u8(out, 'u'); break;
+  case MD_SPAN_LATEXMATH: put_u8(out, '$'); break;
+  case MD_SPAN_LATEXMATH_DISPLAY: put_u8(out, '2'); break;
+  case MD_SPAN_SPOILER: put_u8(out, '|'); break;
+  case MD_SPAN_SUPERSCRIPT: put_u8(out, '^'); break;
+  case MD_SPAN_SUBSCRIPT: put_u8(out, ','); break;
+  case MD_SPAN_MARK: put_u8(out, '='); break;
+  case MD_SPAN_INS: put_u8(out, '+'); break;
+  case MD_SPAN_WIKILINK:
+    put_u8(out, 'w');
+    put_attribute(out, &((MD_SPAN_WIKILINK_DETAIL *)detail)->target);
+    break;
+  /* A reference has no text, so a link before it would otherwise look for
+     its tail past the reference, up to the next text. */
+  case MD_SPAN_FOOTNOTE_REF: {
+    MD_SPAN_FOOTNOTE_REF_DETAIL *d = detail;
+    uint32_t label = attribute_offset(out, &d->label);
+    if (label != NO_OFFSET) resolve_pending(out, label - 2);
+    put_u8(out, 'r');
+    put_u32(out, d->id);
+    put_u32(out, d->ref_id);
+    put_u32(out, label);
+    put_attribute(out, &d->label);
+    break;
+  }
   case MD_SPAN_A: {
     MD_SPAN_A_DETAIL *d = detail;
     put_u8(out, 'a');
@@ -307,8 +411,12 @@ static int on_enter_span(MD_SPANTYPE type, void *detail, void *userdata) {
 static int on_leave_span(MD_SPANTYPE type, void *detail, void *userdata) {
   events *out = userdata;
   (void)detail;
+  close_html(out);
   switch (type) {
   case MD_SPAN_EM: case MD_SPAN_STRONG: case MD_SPAN_DEL: case MD_SPAN_CODE:
+  case MD_SPAN_U: case MD_SPAN_LATEXMATH: case MD_SPAN_LATEXMATH_DISPLAY: case MD_SPAN_SPOILER:
+  case MD_SPAN_SUPERSCRIPT: case MD_SPAN_SUBSCRIPT: case MD_SPAN_MARK: case MD_SPAN_INS:
+  case MD_SPAN_WIKILINK:
     put_u8(out, '.');
     break;
   case MD_SPAN_A: case MD_SPAN_IMG:
@@ -320,8 +428,24 @@ static int on_leave_span(MD_SPANTYPE type, void *detail, void *userdata) {
   return out->failed;
 }
 
+/* md4c gives a tag as several texts when it goes on in another line, with
+   a newline of its own between the lines, or when a line of it ends in
+   spaces. A later line may begin with <, so a tag starts at text from the
+   document that begins with < and does not follow that newline. */
+static void open_html(events *out, const MD_CHAR *text, MD_SIZE size) {
+  int from_document = in_document(out, text, size);
+  if (!out->html_open || (from_document && size > 0 && text[0] == '<' && !out->html_newline)) {
+    close_html(out);
+    put_u8(out, 'h');
+    out->html_open = 1;
+  }
+  out->html_newline = !from_document;
+}
+
 static int on_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *userdata) {
   events *out = userdata;
+  if (type == MD_TEXT_HTML && !out->html_block) open_html(out, text, size);
+  else close_html(out);
   if (type == MD_TEXT_BR) {
     put_u8(out, 'N');
   } else if (type == MD_TEXT_SOFTBR) {
@@ -357,17 +481,34 @@ typedef struct {
   size_t size;
 } parsed;
 
+/* In the order of the markdown-flag enumeration in md4c.sls: bit I of the
+   flags passed to chez_md4c_parse is entry I. */
+static const unsigned md4c_flags[] = {
+  MD_FLAG_COLLAPSEWHITESPACE, MD_FLAG_PERMISSIVEATXHEADERS, MD_FLAG_PERMISSIVEURLAUTOLINKS,
+  MD_FLAG_PERMISSIVEEMAILAUTOLINKS, MD_FLAG_PERMISSIVEWWWAUTOLINKS, MD_FLAG_NOINDENTEDCODEBLOCKS,
+  MD_FLAG_NOHTMLBLOCKS, MD_FLAG_NOHTMLSPANS, MD_FLAG_TABLES, MD_FLAG_STRIKETHROUGH,
+  MD_FLAG_TASKLISTS, MD_FLAG_LATEXMATHSPANS, MD_FLAG_WIKILINKS, MD_FLAG_UNDERLINE,
+  MD_FLAG_HARD_SOFT_BREAKS, MD_FLAG_SPOILERS, MD_FLAG_SUPERSCRIPTS, MD_FLAG_SUBSCRIPTS,
+  MD_FLAG_ADMONITIONS, MD_FLAG_FOOTNOTES, MD_FLAG_HIGHLIGHT, MD_FLAG_INSERT
+};
+
+#define FLAG_COUNT (sizeof md4c_flags / sizeof *md4c_flags)
+
+EXPORT unsigned chez_md4c_flag_count(void) {
+  return FLAG_COUNT;
+}
+
 /* SIZE must be less than 0xffffffff, so that every offset fits in 32 bits
    beside NO_OFFSET. */
-EXPORT parsed *chez_md4c_parse(const char *document, size_t size) {
+EXPORT parsed *chez_md4c_parse(const char *document, size_t size, unsigned flags) {
   parsed *result = malloc(sizeof *result);
   if (!result) return NULL;
   events out = {0};
   out.document = document;
   out.document_size = size;
   MD_PARSER parser = {0};
-  parser.flags = MD_FLAG_TABLES | MD_FLAG_STRIKETHROUGH | MD_FLAG_TASKLISTS |
-                 MD_FLAG_PERMISSIVEAUTOLINKS | MD_FLAG_NOHTML;
+  for (size_t i = 0; i < FLAG_COUNT; i++)
+    if (flags & (1u << i)) parser.flags |= md4c_flags[i];
   parser.enter_block = on_enter_block;
   parser.leave_block = on_leave_block;
   parser.enter_span = on_enter_span;
@@ -375,8 +516,9 @@ EXPORT parsed *chez_md4c_parse(const char *document, size_t size) {
   parser.text = on_text;
   int status = md_parse(document, (MD_SIZE)size, &parser, &out);
   if (status == 0 && !out.failed)
-    resolve_pending(&out, char_offset(&out, document + size));
+    resolve_pending(&out, document_end(&out));
   free(out.pending);
+  free(out.char_counts);
   if (status != 0 || out.failed) {
     free(out.data);
     free(result);

@@ -55,6 +55,83 @@
   (let ([document "# \\*a\n---\n"])
     (check-equal? '("# \\*a" "---") (map (lambda (b) (source document b)) (markdown-parse document)))))
 
+(define every-flag (enum-set-universe markdown-default-flags))
+
+(define (with . flags) ((enum-set-constructor every-flag) flags))
+
+(define (sources document blocks)
+  (map (lambda (x) (and (markdown-inline-start x) (source document x)))
+       (filter (lambda (i) (not (markdown-text? i))) (all-inlines blocks))))
+
+(test "each extension's span or link covers its delimiters"
+  (let ([document "x [[t]] [[t|l *b*]] [[a|]] [[a&amp;b|l]] [[a\\]b]] $m$ $$d$$ ==h== ++i++ ^p^ ~b~ ||s|| _u_ $a\nb$ $$\nx\n$$\n"])
+    (check-equal?
+      '("[[t]]" "[[t|l *b*]]" "*b*" "[[a|]]" "[[a&amp;b|l]]" "[[a\\]b]]" "$m$" "$$d$$" "==h==" "++i++"
+        "^p^" "~b~" "||s||" "_u_" "$a\nb$" "$$\nx\n$$")
+      (sources document
+        (markdown-parse document
+          (with 'wiki-links 'latex-math 'highlight 'insert 'superscripts 'subscripts 'spoilers
+                'underline))))))
+
+(test "an HTML tag is md4c's text, from its < to its >"
+  (for-each
+    (lambda (document tags texts)
+      (let ([html (filter markdown-html? (all-inlines (markdown-parse document (with))))])
+        (check-equal? (list document tags) (list document (map (lambda (h) (source document h)) html)))
+        (check-equal? (list document texts) (list document (map markdown-html-text html)))))
+    '("<b><i>x</i></b> <!-- c --> <?p?>" "a <a\n  href>z" "> <a\n> href>\n")
+    '(("<b>" "<i>" "</i>" "</b>" "<!-- c -->" "<?p?>") ("<a\n  href>") ("<a\n> href>"))
+    '(("<b>" "<i>" "</i>" "</b>" "<!-- c -->" "<?p?>") ("<a\nhref>") ("<a\nhref>"))))
+
+(test "an HTML block runs to its last line, also past blank lines md4c keeps in it"
+  (let ([document "<!--\na\n\nb\n-->\n\n<div>\nx\n\n</div>\n"])
+    (check-equal? '("<!--\na\n\nb\n-->" "<div>\nx" "</div>")
+      (map (lambda (b) (source document b)) (markdown-parse document (with))))))
+
+(test "footnote references and definitions cover their labels"
+  (let* ([document "x[^1] y[^1]\n\n[^1]: n *e*\n\n> q[^2]\n>\n> [^2]: m\n\nz[^a\\b] [^a&amp;b]\n\n[^a\\b]: c\n[^a&amp;b]: d\n"]
+         [blocks (markdown-parse document (with 'footnotes))])
+    (check-equal? '("[^1]" "[^1]" "[^2]" #f #f)
+      (map (lambda (r) (and (markdown-inline-start r) (source document r)))
+           (filter markdown-footnote-reference? (all-inlines blocks))))
+    (check-equal? '("[^1]: n *e*" "[^2]: m" #f #f)
+      (map (lambda (d) (and (markdown-footnote-definition-start d) (source document d)))
+           (filter markdown-footnote-definition? blocks)))))
+
+(test "a link before footnotes ends where its own source does"
+  (for-each
+    (lambda (document link-sources)
+      (check-equal? (list document link-sources)
+        (list document
+              (map (lambda (l) (source document l))
+                   (filter (lambda (i) (or (markdown-link? i) (markdown-image? i) (markdown-footnote-reference? i)))
+                           (all-inlines (markdown-parse document (with 'footnotes))))))))
+    '("[^1]: n\n\nx[^1] [a](/u) ![b](/i)\n"
+      "x[^1]\n\n[^1]: n [c](/v)\n\nsee [a](/u) ![b](/i)\n"
+      "[a][^1] ![b][^1]\n\n[a]: /u\n[b]: /i\n[^1]: n\n"
+      "x[^2] y[^1]\n\n[^1]: [a]\n\n[^2]: [b]\n\n[a]: /u\n[b]: /v\n")
+    '(("[^1]" "[a](/u)" "![b](/i)")
+      ("[^1]" "[a](/u)" "![b](/i)" "[c](/v)")
+      ("[^1]" "[^1]")
+      ("[^2]" "[^1]" "[b]" "[a]"))))
+
+(test "an admonition starts at its tag, and its blocks after it"
+  (for-each
+    (lambda (document sources)
+      (check-equal? (list document sources)
+        (list document
+              (map (lambda (b) (source document b)) (all-blocks (markdown-parse document (with 'admonitions)))))))
+    '("> [!NOTE]\n\nx\n"
+      "> [!NOTE]\n>\n>\n> p\n"
+      "> [!NOTE]\n> > [!TIP]\n> > x\n"
+      "> [!NOTE]\nlazy\n"
+      "- > [!NOTE]\n  > ---\n")
+    '(("> [!NOTE]" "x")
+      ("> [!NOTE]\n>\n>\n> p" "> p")
+      ("> [!NOTE]\n> > [!TIP]\n> > x" "> > [!TIP]\n> > x" "> > x")
+      ("> [!NOTE]" "lazy")
+      ("- > [!NOTE]\n  > ---" "- > [!NOTE]\n  > ---" "- > [!NOTE]\n  > ---" "  > ---"))))
+
 (test "a block ends after white space md4c keeps as text"
   (for-each
     (lambda (document)

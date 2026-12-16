@@ -135,4 +135,21 @@
       (string-append (repeated 20000 "[a] ") (make-string 1000000 #\newline) "[a]: https://x.org\n")
       (repeated 20000 "[a](https://x.org \"((((\")\n"))))
 
+;; md4c reports footnote definitions in the order of their first references,
+;; here alternately from the start and the end of the document, a megabyte
+;; apart; converting each offset by walking from the one before would take
+;; minutes.
+(test "footnote definitions far apart parse in linear time"
+  (define (repeated n f) (apply string-append (map f (iota n))))
+  (let* ([n 10000]
+         [document (string-append
+                     (repeated n (lambda (i) (format "[^a~a]: t\n\n" i)))
+                     (repeated n (lambda (i) (format "[^a~a] [^b~a] " i i)))
+                     "\n\n" (make-string 1000000 #\x) "\n\n"
+                     (repeated n (lambda (i) (format "[^b~a]: t\n\n" i))))]
+         [start (real-time)]
+         [blocks (markdown-parse document ((enum-set-constructor markdown-default-flags) '(footnotes)))])
+    (check-equal? (* 2 n) (length (filter markdown-footnote-definition? blocks)))
+    (check (< (- (real-time) start) 2000))))
+
 (test-exit)

@@ -11,6 +11,12 @@
     markdown-item? markdown-item-task? markdown-item-checked? markdown-item-blocks
     markdown-table? markdown-table-alignments markdown-table-header markdown-table-rows
     markdown-rule?
+    markdown-html-block? markdown-html-block-text
+    markdown-admonition? markdown-admonition-kind markdown-admonition-blocks
+    markdown-footnote-definition? markdown-footnote-definition-start
+    markdown-footnote-definition-end markdown-footnote-definition-id
+    markdown-footnote-definition-label markdown-footnote-definition-reference-count
+    markdown-footnote-definition-inlines
 
     markdown-inline? markdown-inline-start markdown-inline-end
     markdown-text? markdown-text-string
@@ -19,7 +25,12 @@
     markdown-link? markdown-link-href markdown-link-title markdown-link-autolink?
     markdown-link-inlines
     markdown-image? markdown-image-src markdown-image-title markdown-image-inlines
+    markdown-html? markdown-html-text
+    markdown-wiki-link? markdown-wiki-link-target markdown-wiki-link-inlines
+    markdown-footnote-reference? markdown-footnote-reference-id
+    markdown-footnote-reference-occurrence markdown-footnote-reference-label
 
+    markdown-flag markdown-flags markdown-default-flags
     markdown-parse markdown-inlines-text)
   (import (chezscheme))
 
@@ -48,6 +59,18 @@
 
   (define-record-type markdown-rule (parent markdown-block) (nongenerative) (sealed #t))
 
+  (define-record-type markdown-html-block (parent markdown-block) (nongenerative) (sealed #t)
+    (fields text))
+
+  (define-record-type markdown-admonition (parent markdown-block) (nongenerative) (sealed #t)
+    (fields kind blocks))
+
+  ;; Not a block: md4c reports a definition after the document, wherever it
+  ;; was written, so it is in no order with the blocks, and its offsets are
+  ;; #f when md4c gave none.
+  (define-record-type markdown-footnote-definition (nongenerative) (sealed #t)
+    (fields start end id label reference-count inlines))
+
   (define-record-type markdown-inline (nongenerative) (fields start end))
 
   (define-record-type markdown-text (parent markdown-inline) (nongenerative) (sealed #t)
@@ -65,8 +88,38 @@
   (define-record-type markdown-image (parent markdown-inline) (nongenerative) (sealed #t)
     (fields src title inlines))
 
+  (define-record-type markdown-html (parent markdown-inline) (nongenerative) (sealed #t)
+    (fields text))
+
+  (define-record-type markdown-wiki-link (parent markdown-inline) (nongenerative) (sealed #t)
+    (fields target inlines))
+
+  (define-record-type markdown-footnote-reference (parent markdown-inline) (nongenerative) (sealed #t)
+    (fields id occurrence label))
+
   (define soft-break (make-markdown-line-break #f #f #f))
   (define hard-break (make-markdown-line-break #f #f #t))
+
+  ;; In the order of md4c_flags in events.c.
+  (define-enumeration markdown-flag
+    (collapse-whitespace permissive-atx-headers permissive-url-autolinks permissive-email-autolinks
+     permissive-www-autolinks no-indented-code no-html-blocks no-html-spans tables strikethrough
+     tasklists latex-math wiki-links underline hard-soft-breaks spoilers superscripts subscripts
+     admonitions footnotes highlight insert)
+    markdown-flags)
+
+  (define markdown-default-flags
+    (markdown-flags tables strikethrough tasklists permissive-url-autolinks permissive-email-autolinks
+      permissive-www-autolinks no-html-blocks no-html-spans))
+
+  (define every-flag (enum-set-universe markdown-default-flags))
+
+  (define flag-index (enum-set-indexer every-flag))
+
+  (define (flags->bits flags)
+    (fold-left (lambda (bits flag) (fxlogor bits (fxsll 1 (flag-index flag)))) 0 (enum-set->list flags)))
+
+  (define default-bits (flags->bits markdown-default-flags))
 
   ;; The shared object is built beside this library's compiled object, or,
   ;; for a program that keeps compiled code out of the library's folder,
@@ -85,7 +138,14 @@
 
   ;; Collect-safe, so that other threads can collect during a long parse;
   ;; the document is locked so that the collector cannot move it meanwhile.
-  (define md4c-parse (foreign-procedure __collect_safe "chez_md4c_parse" (u8* size_t) uptr))
+  ;; A shared object built from another version of events.c would read the
+  ;; flags as other flags.
+  (define md4c-parse
+    (let ([count ((foreign-procedure "chez_md4c_flag_count" () unsigned))]
+          [flags (length (enum-set->list every-flag))])
+      (unless (fx= count flags)
+        (errorf 'md4c "the shared object knows ~s flags and this library ~s" count flags))
+      (foreign-procedure __collect_safe "chez_md4c_parse" (u8* size_t unsigned) uptr)))
   (define md4c-events-size (foreign-procedure "chez_md4c_size" (uptr) size_t))
   (define md4c-take-events! (foreign-procedure "chez_md4c_take" (uptr u8*) void))
 
@@ -93,18 +153,20 @@
 
   ;; An interrupt handler that escaped between these steps would leave the
   ;; document locked and md4c's events never freed.
-  (define (document-events bytes)
+  (define (document-events bytes flag-bits)
     (with-interrupts-disabled
       (lock-object bytes)
-      (let ([parsed (md4c-parse bytes (bytevector-length bytes))])
+      (let ([parsed (md4c-parse bytes (bytevector-length bytes) flag-bits)])
         (unlock-object bytes)
         (and (not (eqv? parsed 0))
              (let ([events (make-bytevector (md4c-events-size parsed))])
                (md4c-take-events! parsed events)
                events)))))
 
+  ;; TAGGED? is for a container whose first line holds its tag and none of
+  ;; its children.
   (define-record-type node (nongenerative) (sealed #t)
-    (fields children first last content-start tail-lines fence quote? build))
+    (fields children first last content-start tail-lines fence quote? tagged? build))
 
   ;; A generator of top-level blocks rather than a list of them, so that
   ;; each is converted as soon as the one after it is read and the document
@@ -139,6 +201,23 @@
         (set! position (fx+ position size))
         (utf8->string bytes)))
 
+    (define (read-text!)
+      (let ([text (open-output-string)])
+        (let loop ([first #f] [last #f])
+          (let ([code (next-code!)])
+            (case code
+              [(#\.) (values (get-output-string text) first last)]
+              [(#\t)
+               (let* ([start (next-u32!)] [end (fx+ start (next-u32!))])
+                 (put-string text document start (fx- end start))
+                 (loop (or first start) end))]
+              [(#\x)
+               (let* ([start (next-offset!)]
+                      [end (let ([size (next-u32!)]) (and start (fx+ start size)))])
+                 (put-string text (next-string!))
+                 (loop (or first start) (or end last)))]
+              [else (unexpected code)])))))
+
     (define (read-inline! code items)
       (case code
         [(#\t)
@@ -151,7 +230,7 @@
            (values (cons (make-markdown-text start end (next-string!)) items) start end))]
         [(#\n) (values (cons soft-break items) #f #f)]
         [(#\N) (values (cons hard-break items) #f #f)]
-        [(#\e #\s #\~ #\`)
+        [(#\e #\s #\~ #\` #\u #\$ #\2 #\| #\^ #\, #\= #\+)
          (let-values ([(inlines first last) (read-inlines!)])
            (let-values ([(start end) (span-range document code first last)])
              (values (cons (make-markdown-span start end (span-kind code) inlines) items)
@@ -167,6 +246,21 @@
            (let-values ([(inlines first last) (read-inlines!)])
              (let-values ([(start end) (image-range document first last (next-u32!))])
                (values (cons (make-markdown-image start end src title inlines) items) start end))))]
+        [(#\h)
+         (let-values ([(text start end) (read-text!)])
+           (values (cons (make-markdown-html start end text) items) start end))]
+        [(#\w)
+         (let ([target (next-string!)])
+           (let-values ([(inlines first last) (read-inlines!)])
+             (let-values ([(start end) (wiki-link-range document first last)])
+               (values (cons (make-markdown-wiki-link start end target inlines) items)
+                       start end))))]
+        [(#\r)
+         (let* ([id (next-u32!)] [occurrence (next-u32!)] [at (next-offset!)] [label (next-string!)]
+                [start (and at (fx- at 2))]
+                [end (and at (fx+ at (string-length label) 1))])
+           (values (cons (make-markdown-footnote-reference start end id occurrence label) items)
+                   start end))]
         [else (unexpected code)]))
 
     (define (read-inlines!)
@@ -179,7 +273,7 @@
 
     (define (peek-code) (integer->char (bytevector-u8-ref events position)))
 
-    (define (block-code? code) (memv code '(#\P #\H #\C #\Q #\U #\O #\L #\T #\-)))
+    (define (block-code? code) (memv code '(#\P #\H #\C #\Q #\U #\O #\L #\T #\- #\M #\A)))
 
     ;; A tight list item holds its text directly; each run of inlines becomes
     ;; a paragraph, so that items always hold blocks.
@@ -206,17 +300,31 @@
               (values (reverse! nodes) first last)))))
 
     (define (leaf-node first last build)
-      (make-node '() first last (and first (line-start document first)) (if first 0 1) #f #f build))
+      (make-node '() first last (and first (line-start document first)) (if first 0 1) #f #f #f build))
+
+    (define (tail-lines children)
+      (let loop ([children children] [tail 0] [contents? #f])
+        (cond
+          [(null? children) (values tail contents?)]
+          [(node-last (car children)) (loop (cdr children) (node-tail-lines (car children)) #t)]
+          [else (loop (cdr children) (fx+ tail (node-tail-lines (car children))) contents?)])))
 
     (define (container-node children first last quote? build)
-      (make-node children first last
-        (and (pair? children) (node-content-start (car children)))
-        (let loop ([children children] [tail 0] [contents? #f])
-          (cond
-            [(null? children) (if contents? tail (fxmax tail 1))]
-            [(node-last (car children)) (loop (cdr children) (node-tail-lines (car children)) #t)]
-            [else (loop (cdr children) (fx+ tail (node-tail-lines (car children))) contents?)]))
-        #f quote? build))
+      (let-values ([(tail contents?) (tail-lines children)])
+        (make-node children first last
+          (and (pair? children) (node-content-start (car children)))
+          (if contents? tail (fxmax tail 1))
+          #f quote? #f build)))
+
+    ;; md4c reads the line of the tag as blank, so only blank lines lie
+    ;; between it and the first child.
+    (define (admonition-node children first last build)
+      (let-values ([(tail contents?) (tail-lines children)])
+        (make-node children first last
+          (let ([child (and (pair? children) (node-content-start (car children)))])
+            (and child (previous-filled-line document child)))
+          (if contents? tail (fx+ tail 1))
+          #f #t #t build)))
 
     (define (read-block! code)
       (case code
@@ -233,7 +341,7 @@
                  [(not first) 1]
                  [(atx-heading-text? document first) 0]
                  [else 1])
-               #f #f
+               #f #f #f
                (lambda (start end blocks) (make-markdown-heading start end level inlines)))))]
         [(#\C) (read-code-block!)]
         [(#\Q)
@@ -255,50 +363,59 @@
                (lambda (start end blocks)
                  (make-markdown-item start end (not (char=? mark #\nul)) (and (memv mark '(#\x #\X)) #t)
                    blocks)))))]
+        [(#\M)
+         (let-values ([(text first last) (read-text!)])
+           (leaf-node first last
+             (lambda (start end blocks) (make-markdown-html-block start end text))))]
+        [(#\A)
+         (let ([kind (string->symbol (next-string!))])
+           (let-values ([(children first last) (read-blocks!)])
+             (admonition-node children first last
+               (lambda (start end blocks) (make-markdown-admonition start end kind blocks)))))]
         [(#\T) (read-table!)]
         [(#\-)
          (next-code!)
          (leaf-node #f #f (lambda (start end blocks) (make-markdown-rule start end)))]
         [else (unexpected code)]))
 
+    (define (next-definition!)
+      (and (fx< position (bytevector-length events))
+           (let ([code (next-code!)])
+             (case code
+               [(#\.) #f]
+               [(#\F)
+                (let* ([id (next-u32!)] [reference-count (next-u32!)] [at (next-offset!)]
+                       [label (next-string!)])
+                  (let-values ([(inlines first last) (read-inlines!)])
+                    (make-markdown-footnote-definition
+                      (and at (fx- at 2))
+                      (and at (fxmax (fx+ at (string-length label) 2) (or last 0)))
+                      id label reference-count inlines)))]
+               [else (unexpected code)]))))
+
     (define (read-code-block!)
       (let* ([fence (let ([c (next-u8!)]) (and (fx> c 0) (integer->char c)))]
              [info-start (next-offset!)]
              [info (next-string!)]
-             [language (next-string!)]
-             [text (open-output-string)])
-        (let loop ([first #f] [last #f])
-          (let ([code (next-code!)])
-            (case code
-              [(#\.)
-               (make-node '() first last
-                 (cond
-                   [(not fence) (and first (line-start document first))]
-                   [info-start (line-start document info-start)]
-                   [first (previous-filled-line document (line-start document first))]
-                   [else #f])
-                 (cond
-                   [(not first) 1]
-                   [(and fence
-                         (fence-line? document
-                           (first-filled-line document (next-line-start document last) quote-markers any-quotes)
-                           fence))
-                    1]
-                   [else 0])
-                 fence #f
-                 (let ([text (get-output-string text)])
-                   (lambda (start end blocks)
-                     (make-markdown-code-block start end (and fence #t) info language text))))]
-              [(#\t)
-               (let* ([start (next-u32!)] [end (fx+ start (next-u32!))])
-                 (put-string text document start (fx- end start))
-                 (loop (or first start) end))]
-              [(#\x)
-               (let* ([start (next-offset!)]
-                      [end (let ([size (next-u32!)]) (and start (fx+ start size)))])
-                 (put-string text (next-string!))
-                 (loop (or first start) (or end last)))]
-              [else (unexpected code)])))))
+             [language (next-string!)])
+        (let-values ([(text first last) (read-text!)])
+          (make-node '() first last
+            (cond
+              [(not fence) (and first (line-start document first))]
+              [info-start (line-start document info-start)]
+              [first (previous-filled-line document (line-start document first))]
+              [else #f])
+            (cond
+              [(not first) 1]
+              [(and fence
+                    (fence-line? document
+                      (first-filled-line document (next-line-start document last) quote-markers any-quotes)
+                      fence))
+               1]
+              [else 0])
+            fence #f #f
+            (lambda (start end blocks)
+              (make-markdown-code-block start end (and fence #t) info language text))))))
 
     ;; The first row is the header; md4c gives every table exactly one. Each
     ;; row is one line, and the delimiter row follows the header.
@@ -330,7 +447,7 @@
                    [(not last-row) (fx+ count 1)]
                    [(fx= last-row 0) count]
                    [else (fx- count (fx+ last-row 1))])
-                 #f #f
+                 #f #f #f
                  (lambda (start end blocks)
                    (make-markdown-table start end alignments header body))))]
             [(#\R)
@@ -340,14 +457,33 @@
                      (or first start) (or end last)))]
             [else (unexpected code)]))))
 
-    next-node!)
+    (values next-node! next-definition!))
 
   (define (span-kind code)
     (case code
       [(#\e) 'emphasis]
       [(#\s) 'strong]
       [(#\~) 'strikethrough]
-      [(#\`) 'code]))
+      [(#\`) 'code]
+      [(#\u) 'underline]
+      [(#\$) 'math]
+      [(#\2) 'display-math]
+      [(#\|) 'spoiler]
+      [(#\^) 'superscript]
+      [(#\,) 'subscript]
+      [(#\=) 'highlight]
+      [(#\+) 'insert]))
+
+  (define (span-delimiter code)
+    (case code
+      [(#\u) (values #\_ 1)]
+      [(#\$) (values #\$ 1)]
+      [(#\2) (values #\$ 2)]
+      [(#\|) (values #\| 2)]
+      [(#\^) (values #\^ 1)]
+      [(#\,) (values #\~ 1)]
+      [(#\=) (values #\= 2)]
+      [(#\+) (values #\+ 2)]))
 
   ;; md4c drops the backslash of an escape, so contents that start with one
   ;; start a character before their first text, where their delimiters are
@@ -515,12 +651,110 @@
       [(char=? code #\~)
        (let ([before (run-length document first #\~ 2 #f)])
          (values (fx- first before) (fx+ last (run-length document last #\~ before #t))))]
-      [else
+      [(char=? code #\`)
        (let* ([space-before (if (char-at? document (fx- first 1) #\space) 1 0)]
               [ticks (run-length document (fx- first space-before) #\` (fx- first space-before) #f)]
               [space-after (if (and (fx= space-before 1) (char-at? document last #\space)) 1 0)])
          (values (fx- first (fx+ space-before ticks))
-                 (fx+ last space-after (run-length document (fx+ last space-after) #\` ticks #t))))]))
+                 (fx+ last space-after (run-length document (fx+ last space-after) #\` ticks #t))))]
+      [else
+       (let-values ([(c width) (span-delimiter code)])
+         ;; md4c turns a line ending inside an equation into a space of its
+         ;; own, so an equation's contents can start a line after its opener
+         ;; and end a line before its closer.
+         (let ([lines? (char=? c #\$)])
+           (values (delimiter-start document first c width lines?)
+                   (delimiter-end document last c width lines?))))]))
+
+  (define (delimiter-start document first c width lines?)
+    (let ([n (run-length document first c width #f)])
+      (cond
+        [(fx> n 0) (fx- first n)]
+        [lines?
+         (let-values ([(start end) (break-before document first #f)])
+           (if start (fx- start (run-length document start c width #f)) first))]
+        [else first])))
+
+  (define (delimiter-end document last c width lines?)
+    (let ([n (run-length document last c width #t)])
+      (cond
+        [(fx> n 0) (fx+ last n)]
+        [lines?
+         (let-values ([(start end) (break-after document last #f)])
+           (let* ([at (and end (skip-line-prefix document end))]
+                  [n (if at (run-length document at c width #t) 0)])
+             (if (fx> n 0) (fx+ at n) last)))]
+        [else last])))
+
+  (define (blank? c) (or (char=? c #\space) (char=? c #\tab)))
+
+  (define (skip-line-prefix document i)
+    (let ([size (string-length document)])
+      (let loop ([i i])
+        (if (and (fx< i size) (memv (string-ref document i) '(#\space #\tab #\>)))
+            (loop (fx+ i 1))
+            i))))
+
+  ;; md4c reports a line break without its place, so it is found in the
+  ;; source beside its neighbours. It covers the spaces and tabs md4c dropped
+  ;; before the line ending, the backslash of a hard break, and the line
+  ;; ending, but not the next line's indentation or quote markers.
+  (define (break-after document i hard?)
+    (let* ([size (string-length document)]
+           [at (let loop ([j i])
+                 (if (and (fx< j size) (blank? (string-ref document j))) (loop (fx+ j 1)) j))]
+           [at (if (and hard? (char-at? document at #\\) (fx< (fx+ at 1) size)
+                        (line-end? (string-ref document (fx+ at 1))))
+                   (fx+ at 1)
+                   at)])
+      (if (and (fx< at size) (line-end? (string-ref document at)))
+          (values i (next-line-start document at))
+          (values #f #f))))
+
+  (define (break-before document i hard?)
+    (let ([end (let loop ([i i])
+                 (if (and (fx> i 0) (memv (string-ref document (fx- i 1)) '(#\space #\tab #\>)))
+                     (loop (fx- i 1))
+                     i))])
+      (if (and (fx> end 0) (line-end? (string-ref document (fx- end 1))))
+          (let* ([ending (if (and (fx> end 1) (char=? (string-ref document (fx- end 1)) #\newline)
+                                  (char=? (string-ref document (fx- end 2)) #\return))
+                             (fx- end 2)
+                             (fx- end 1))]
+                 [text-end (let loop ([i ending])
+                             (if (and (fx> i 0) (blank? (string-ref document (fx- i 1))))
+                                 (loop (fx- i 1))
+                                 i))])
+            ;; Backslashes escape each other in pairs, so the last of an odd
+            ;; run is the break's own.
+            (values (if (and hard? (fx= text-end ending)
+                             (odd? (run-length document ending #\\ ending #f)))
+                        (fx- ending 1)
+                        text-end)
+                    end))
+          (values #f #f))))
+
+  ;; md4c takes a target of at most 100 bytes on one line, which bounds the
+  ;; search for the brackets before a label.
+  (define (wiki-link-range document first last)
+    (if (not (and first last))
+        (values #f #f)
+        (values
+          (cond
+            [(and (char-at? document (fx- first 1) #\[) (char-at? document (fx- first 2) #\[))
+             (fx- first 2)]
+            [(char-at? document (fx- first 1) #\|)
+             (let loop ([i (fx- first 2)] [n 0])
+               (cond
+                 [(or (fx< i 1) (fx> n 100) (line-end? (string-ref document i))) first]
+                 [(and (char=? (string-ref document i) #\[) (char=? (string-ref document (fx- i 1)) #\[))
+                  (fx- i 1)]
+                 [else (loop (fx- i 1) (fx+ n 1))]))]
+            [else first])
+          (let ([bar (if (char-at? document last #\|) 1 0)])
+            (if (and (char-at? document (fx+ last bar) #\]) (char-at? document (fx+ last bar 1) #\]))
+                (fx+ last bar 2)
+                last)))))
 
   ;; LIMIT is where the next text from the document starts: no link's
   ;; destination, title or reference label reaches past it, which keeps the
@@ -636,7 +870,8 @@
                 (loop following next
                       (cons ((node-build node) from to
                              (convert-blocks document line-markers (list-reader (node-children node))
-                               from to line markers (if (node-quote? node) (fx+ quotes 1) quotes)))
+                               (if (node-tagged? node) (fxmin to (next-line-start document from)) from)
+                               to line markers (if (node-quote? node) (fx+ quotes 1) quotes)))
                             blocks))))))))
 
   (define (list-reader items)
@@ -646,7 +881,7 @@
              (set! items (cdr items))
              item))))
 
-  (define (markdown-parse document)
+  (define (parse document flag-bits)
     (unless (string? document)
       (assertion-violationf 'markdown-parse "~s is not a string" document))
     (let ([bytes (string->utf8 document)])
@@ -657,13 +892,27 @@
                           (make-who-condition 'markdown-parse)
                           (make-message-condition "the document's UTF-8 is longer than md4c's limit")
                           (make-irritants-condition (list (bytevector-length bytes) (- no-offset 1))))))
-      (let ([events (document-events bytes)])
+      (let ([events (document-events bytes flag-bits)])
         (unless events
           (error 'markdown-parse "md4c ran out of memory"))
         (let ([end (trim-white-space document 0 (string-length document))])
-          (let-values ([(line markers) (marker-line document end)])
-            (convert-blocks document (remembering-quote-markers) (event-reader events document)
-              0 end line markers 0))))))
+          (let-values ([(line markers) (marker-line document end)]
+                       [(next-node! next-definition!) (event-reader events document)])
+            (let ([blocks (convert-blocks document (remembering-quote-markers) next-node!
+                            0 end line markers 0)])
+              (let loop ([definitions '()])
+                (let ([definition (next-definition!)])
+                  (if definition
+                      (loop (cons definition definitions))
+                      (append! blocks (reverse! definitions)))))))))))
+
+  (define markdown-parse
+    (case-lambda
+      [(document) (parse document default-bits)]
+      [(document flags)
+       (unless (and (enum-set? flags) (enum-set-subset? flags every-flag))
+         (assertion-violationf 'markdown-parse "~s is not a set of markdown-flags" flags))
+       (parse document (if (eq? flags markdown-default-flags) default-bits (flags->bits flags)))]))
 
   (define (markdown-inlines-text inlines)
     (define (write-inlines inlines port)
@@ -676,6 +925,9 @@
             [(markdown-span? inline) (write-inlines (markdown-span-inlines inline) port)]
             [(markdown-link? inline) (write-inlines (markdown-link-inlines inline) port)]
             [(markdown-image? inline) (write-inlines (markdown-image-inlines inline) port)]
+            [(markdown-html? inline) (put-string port (markdown-html-text inline))]
+            [(markdown-wiki-link? inline) (write-inlines (markdown-wiki-link-inlines inline) port)]
+            [(markdown-footnote-reference? inline) (void)]
             [else (assertion-violationf 'markdown-inlines-text "~s is not a Markdown inline" inline)]))
         inlines))
     (unless (list? inlines)
