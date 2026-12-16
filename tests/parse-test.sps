@@ -22,6 +22,7 @@
       (check-equal? 1 (markdown-list-first-number tasks))
       (check-equal? '(#t #t #f) (map markdown-item-task? (markdown-list-items tasks)))
       (check-equal? '(#t #f #f) (map markdown-item-checked? (markdown-list-items tasks)))
+      (check-equal? '(61 72 #f) (map markdown-item-task-start (markdown-list-items tasks)))
       (check-equal? '(center right) (markdown-table-alignments table))
       (check-equal? '("a" "b") (map markdown-inlines-text (markdown-table-header table)))
       (check-equal? '(("1" "2"))

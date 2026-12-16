@@ -132,6 +132,16 @@
       ("> [!NOTE]" "lazy")
       ("- > [!NOTE]\n  > ---" "- > [!NOTE]\n  > ---" "- > [!NOTE]\n  > ---" "  > ---"))))
 
+(test "a task box starts at its ["
+  (let* ([document "日本\n\n- [X] é a\n  - [ ]   deep\n- [ ]\n- c\n\n> 1. [x] q\n\n- [ ]\n  1. [X] n\n"]
+         [items (filter markdown-item? (all-blocks (markdown-parse document)))])
+    (check-equal? '(6 18 31 #f 45 54 63) (map markdown-item-task-start items))
+    (check-equal? '("[X]" "[ ]" "[ ]" "[x]" "[ ]" "[X]")
+      (map (lambda (i) (substring document (markdown-item-task-start i) (+ 3 (markdown-item-task-start i))))
+           (filter markdown-item-task? items)))
+    (check-equal? (make-list 7 #f)
+      (map markdown-item-task-start (filter markdown-item? (all-blocks (markdown-parse document (with))))))))
+
 (test "a block ends after white space md4c keeps as text"
   (for-each
     (lambda (document)

@@ -8,7 +8,8 @@
     markdown-quote? markdown-quote-blocks
     markdown-list? markdown-list-ordered? markdown-list-first-number markdown-list-tight?
     markdown-list-items
-    markdown-item? markdown-item-task? markdown-item-checked? markdown-item-blocks
+    markdown-item? markdown-item-task? markdown-item-checked? markdown-item-task-start
+    markdown-item-blocks
     markdown-table? markdown-table-alignments markdown-table-header markdown-table-rows
     markdown-rule?
     markdown-html-block? markdown-html-block-text
@@ -52,7 +53,7 @@
     (fields ordered? first-number tight? items))
 
   (define-record-type markdown-item (parent markdown-block) (nongenerative) (sealed #t)
-    (fields task? checked? blocks))
+    (fields task? checked? task-start blocks))
 
   (define-record-type markdown-table (parent markdown-block) (nongenerative) (sealed #t)
     (fields alignments header rows))
@@ -357,12 +358,12 @@
                (lambda (start end items)
                  (make-markdown-list start end ordered? first-number tight? items)))))]
         [(#\L)
-         (let ([mark (integer->char (next-u8!))])
+         (let* ([mark (integer->char (next-u8!))] [mark-at (next-offset!)])
            (let-values ([(children first last) (read-blocks!)])
              (container-node children first last #f
                (lambda (start end blocks)
                  (make-markdown-item start end (not (char=? mark #\nul)) (and (memv mark '(#\x #\X)) #t)
-                   blocks)))))]
+                   (and mark-at (fx- mark-at 1)) blocks)))))]
         [(#\M)
          (let-values ([(text first last) (read-text!)])
            (leaf-node first last

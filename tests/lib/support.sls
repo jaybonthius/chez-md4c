@@ -104,7 +104,7 @@
                (list 'list (markdown-list-ordered? b) (markdown-list-first-number b)
                      (markdown-list-tight? b) (blocks->datum (markdown-list-items b)))]
               [(markdown-item? b)
-               (list 'item (markdown-item-task? b) (markdown-item-checked? b)
+               (list 'item (markdown-item-task? b) (markdown-item-checked? b) (markdown-item-task-start b)
                      (blocks->datum (markdown-item-blocks b)))]
               [(markdown-table? b)
                (list 'table (markdown-table-alignments b)

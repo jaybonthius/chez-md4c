@@ -284,6 +284,7 @@ static int on_enter_block(MD_BLOCKTYPE type, void *detail, void *userdata) {
     MD_BLOCK_LI_DETAIL *d = detail;
     put_u8(out, 'L');
     put_u8(out, d->is_task ? (unsigned char)d->task_mark : 0);
+    put_u32(out, d->is_task ? char_offset(out, out->document + d->task_mark_offset) : NO_OFFSET);
     break;
   }
   case MD_BLOCK_HR: put_u8(out, '-'); break;
