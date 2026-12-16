@@ -247,12 +247,12 @@
              (values (cons (make-markdown-line-break start end hard?) items) start end)))]
         [(#\e #\s #\~ #\` #\u #\$ #\2 #\| #\^ #\, #\= #\+)
          (let-values ([(inlines first last) (read-inlines!)])
-           (let-values ([(start end) (span-range document code first last)])
+           (let-values ([(start end) (span-range document code first last previous-end)])
              (push items (make-markdown-span start end (span-kind code) inlines) start end)))]
         [(#\a)
          (let* ([href (next-string!)] [title (next-string!)] [autolink? (fx= (next-u8!) 1)])
            (let-values ([(inlines first last) (read-inlines!)])
-             (let-values ([(start end) (link-range document first last (next-u32!))])
+             (let-values ([(start end) (link-range document first last previous-end (next-u32!))])
                (push items (make-markdown-link start end href title autolink? inlines) start end))))]
         [(#\i)
          (let* ([src (next-string!)] [title (next-string!)])
@@ -706,23 +706,25 @@
 
   ;; md4c reports no positions for spans, so a span's source is worked out
   ;; from the source of its contents, FIRST to LAST, and the delimiters
-  ;; around them.
-  (define (span-range document code first last)
+  ;; around them. A delimiter character before FIRST can be text before the
+  ;; span, such as an escaped one, which ends at PREVIOUS-END.
+  (define (span-range document code first last previous-end)
+    (define room (and first (fx- first (or previous-end 0))))
     (cond
       [(not (and first last)) (values #f #f)]
       [(memv code '(#\e #\s))
-       (let ([width (if (char=? code #\e) 1 2)]
+       (let ([width (fxmin room (if (char=? code #\e) 1 2))]
              [c (and (fx> first 0) (string-ref document (fx- first 1)))])
          (if (memv c '(#\* #\_))
              (values (fx- first (run-length document first c width #f))
                      (fx+ last (run-length document last c width #t)))
              (values first last)))]
       [(char=? code #\~)
-       (let ([before (run-length document first #\~ 2 #f)])
+       (let ([before (run-length document first #\~ (fxmin room 2) #f)])
          (values (fx- first before) (fx+ last (run-length document last #\~ before #t))))]
       [(char=? code #\`)
-       (let* ([space-before (if (char-at? document (fx- first 1) #\space) 1 0)]
-              [ticks (run-length document (fx- first space-before) #\` (fx- first space-before) #f)]
+       (let* ([space-before (if (and (fx> room 0) (char-at? document (fx- first 1) #\space)) 1 0)]
+              [ticks (run-length document (fx- first space-before) #\` (fx- room space-before) #f)]
               [space-after (if (and (fx= space-before 1) (char-at? document last #\space)) 1 0)])
          (values (fx- first (fx+ space-before ticks))
                  (fx+ last space-after (run-length document (fx+ last space-after) #\` ticks #t))))]
@@ -732,16 +734,18 @@
          ;; own, so an equation's contents can start a line after its opener
          ;; and end a line before its closer.
          (let ([lines? (char=? c #\$)])
-           (values (delimiter-start document first c width lines?)
+           (values (delimiter-start document first (fx- first room) c width lines?)
                    (delimiter-end document last c width lines?))))]))
 
-  (define (delimiter-start document first c width lines?)
-    (let ([n (run-length document first c width #f)])
+  (define (delimiter-start document first lowest c width lines?)
+    (let ([n (run-length document first c (fxmin width (fx- first lowest)) #f)])
       (cond
         [(fx> n 0) (fx- first n)]
         [lines?
          (let-values ([(start end) (break-before document first #f)])
-           (if start (fx- start (run-length document start c width #f)) first))]
+           (if (and start (fx>= start lowest))
+               (fx- start (run-length document start c (fxmin width (fx- start lowest)) #f))
+               first))]
         [else first])))
 
   (define (delimiter-end document last c width lines?)
@@ -820,17 +824,25 @@
                   (fx- i 1)]
                  [else (loop (fx- i 1) (fx+ n 1))]))]
             [else first])
-          (let ([bar (if (char-at? document last #\|) 1 0)])
-            (if (and (char-at? document (fx+ last bar) #\]) (char-at? document (fx+ last bar 1) #\]))
-                (fx+ last bar 2)
+          ;; A label can end in a line break, whose next line's indentation
+          ;; or quote markers come before the brackets.
+          (let* ([at (if (and (fx> last 0) (line-end? (string-ref document (fx- last 1))))
+                         (skip-line-prefix document last)
+                         last)]
+                 [bar (if (char-at? document at #\|) 1 0)])
+            (if (and (char-at? document (fx+ at bar) #\]) (char-at? document (fx+ at bar 1) #\]))
+                (fx+ at bar 2)
                 last)))))
 
   ;; LIMIT is where the next text from the document starts: no link's
   ;; destination, title or reference label reaches past it, which keeps the
   ;; search for them linear on hostile input.
-  (define (link-range document first last limit)
+  ;; A bare address has no delimiters, and the character before it can be
+  ;; text before the link, which ends at PREVIOUS-END.
+  (define (link-range document first last previous-end limit)
     (cond
       [(not (and first last)) (values #f #f)]
+      [(and previous-end (fx> previous-end (fx- first 1))) (values first last)]
       [(char-at? document (fx- first 1) #\<)
        (values (fx- first 1) (if (char-at? document last #\>) (fx+ last 1) last))]
       [(char-at? document (fx- first 1) #\[)

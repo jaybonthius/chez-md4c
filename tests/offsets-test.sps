@@ -197,6 +197,18 @@
       ("-\n  ```\n  x\n  ```" "- b")
       ("- [ ]\n  # h"))))
 
+(test "a span or link leaves a delimiter character to the text before it"
+  (for-each
+    (lambda (document expected)
+      (check-equal? (list document expected)
+        (list document
+              (map (lambda (i) (source document i))
+                   (filter (lambda (i) (not (markdown-text? i)))
+                           (all-inlines (markdown-parse document (with 'wiki-links 'strikethrough
+                                                                       'permissive-url-autolinks))))))))
+    '("x [https://x.org" "\\``a`" "\\````a```" "\\~~a~" "[[a|b\n  ]]")
+    '(("https://x.org") ("`a`") ("```a```") ("~a~") ("[[a|b\n  ]]" "\n"))))
+
 (test "a block ends after white space md4c keeps as text"
   (for-each
     (lambda (document)
