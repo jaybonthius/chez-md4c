@@ -125,17 +125,20 @@
   ;; The shared object is built beside this library's compiled object, or,
   ;; for a program that keeps compiled code out of the library's folder,
   ;; beside its source (make OBJ=. src/md4c/libchez-md4c.so).
-  ;; A program linked with it already has its entries.
+  ;; A program linked with it already has its entries, which Chez finds only
+  ;; once the program itself is loaded as a shared object.
   (define md4c-library
-    (unless (foreign-entry? "chez_md4c_parse")
-      (let ([name "md4c/libchez-md4c.so"])
-        (let loop ([directories (library-directories)])
-          (cond
-            [(null? directories)
-             (errorf 'md4c "~a is in none of the library directories ~s" name (library-directories))]
-            [(find file-exists? (list (path-build (cdar directories) name) (path-build (caar directories) name)))
-             => load-shared-object]
-            [else (loop (cdr directories))])))))
+    (begin
+      (load-shared-object #f)
+      (unless (foreign-entry? "chez_md4c_parse")
+        (let ([name "md4c/libchez-md4c.so"])
+          (let loop ([directories (library-directories)])
+            (cond
+              [(null? directories)
+               (errorf 'md4c "~a is in none of the library directories ~s" name (library-directories))]
+              [(find file-exists? (list (path-build (cdar directories) name) (path-build (caar directories) name)))
+               => load-shared-object]
+              [else (loop (cdr directories))]))))))
 
   ;; Collect-safe, so that other threads can collect during a long parse;
   ;; the document is locked so that the collector cannot move it meanwhile.

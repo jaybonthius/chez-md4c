@@ -37,7 +37,7 @@ MD2HTML := $(OBJ)/tests/md2html
 MD2HTML_SOURCES := vendor/md4c/md2html/md2html.c vendor/md4c/md2html/cmdline.c \
   $(MD4C)/md4c.c $(MD4C)/md4c-html.c $(MD4C)/entity.c
 
-.PHONY: build test sanitize bench clean $(TESTS:%=run/%)
+.PHONY: build test sanitize static test-static bench clean $(TESTS:%=run/%)
 
 # Phony so that Chez, which tracks what each object was built against,
 # decides what is stale.
@@ -64,6 +64,38 @@ $(TESTS:%=run/%): run/%: build $(MD2HTML)
 sanitize:
 	@$(MAKE) --no-print-directory test OBJ=build/sanitize CFLAGS="$(SANITIZE_CFLAGS)" \
 	  TEST_ENV="$(SANITIZE_ENV)"
+
+# The shared object's C for a program that links it. CC, AR and CFLAGS name
+# another system's compiler.
+STATIC := build/static
+STATIC_LIBRARY := $(STATIC)/libchez-md4c.a
+
+static:
+	@rm -rf $(STATIC) && mkdir -p $(STATIC)
+	for source in $(C_SOURCES); do \
+	  $(CC) $(CFLAGS) -std=gnu99 -fPIC -fvisibility=hidden -Wall -I$(MD4C) \
+	    -c -o $(STATIC)/$$(basename $$source .c).o $$source || exit 1; done
+	$(AR) rcs $(STATIC_LIBRARY) $(STATIC)/*.o
+
+# A Chez with the archive inside, from the kernel that make install puts
+# beside Chez's boot files. The linker drops an archive's unused members and
+# hides a program's names from dlsym unless told otherwise.
+SCHEME_FOLDER = $(dir $(shell command -v $(SCHEME)))
+CHEZ_FOLDER = $(patsubst %/,%,$(dir $(firstword $(wildcard $(SCHEME_FOLDER)main.o $(SCHEME_FOLDER)../lib/csv*/*/main.o))))
+ifeq ($(shell uname -s),Darwin)
+LINK_WHOLE = -Wl,-force_load,$(1) -liconv -lncurses -lm
+else
+LINK_WHOLE = -rdynamic -Wl,--whole-archive $(1) -Wl,--no-whole-archive -ltinfo -lm
+endif
+
+$(STATIC)/scheme: static
+	$(CC) -o $@ $(CHEZ_FOLDER)/main.o $(CHEZ_FOLDER)/libkernel.a $(CHEZ_FOLDER)/liblz4.a $(CHEZ_FOLDER)/libz.a \
+	  $(call LINK_WHOLE,$(STATIC_LIBRARY))
+	ln -sf $(CHEZ_FOLDER)/petite.boot $(CHEZ_FOLDER)/scheme.boot $(STATIC)
+
+test-static: build $(STATIC)/scheme
+	@$(MAKE) --no-print-directory test SCHEME='$(CURDIR)/$(STATIC)/scheme' \
+	  TEST_ENV=CHEZ_MD4C_LINKED=required
 
 bench: build
 	$(CAP) $(RUN) ./$(OBJ)/bench/bench.so
